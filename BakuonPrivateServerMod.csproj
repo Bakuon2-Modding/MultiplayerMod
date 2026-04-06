@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net471</TargetFramework>
+    <AssemblyName>BakuonPrivateServerMod</AssemblyName>
+    <LangVersion>7.3</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <!-- ゲームパス（csprojの親ディレクトリ = ゲームフォルダ） -->
+    <GamePath Condition="'$(GamePath)' == ''">$(MSBuildProjectDirectory)\..</GamePath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- BepInEx参照 -->
+    <Reference Include="BepInEx">
+      <HintPath>$(GamePath)\BepInEx\core\BepInEx.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
+    <!-- HarmonyX参照 -->
+    <Reference Include="0Harmony">
+      <HintPath>$(GamePath)\BepInEx\core\0Harmony.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
+    <!-- Unity参照 -->
+    <Reference Include="UnityEngine">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\UnityEngine.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\UnityEngine.CoreModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
+    <!-- ゲーム本体のDLL -->
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\Assembly-CSharp.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
+    <Reference Include="Assembly-CSharp-firstpass">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\Assembly-CSharp-firstpass.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
+    <!-- IMGUI（GUI クラス） -->
+    <Reference Include="UnityEngine.IMGUIModule">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
+    <!-- OfflinePatch参照（OnlineMode クラスへのアクセス） -->
+    <Reference Include="BakuonOfflinePatch">
+      <HintPath>$(GamePath)\BepInEx\plugins\BakuonOfflinePatch.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
+    <Exec Command="xcopy /y &quot;$(TargetPath)&quot; &quot;$(GamePath)\BepInEx\plugins\&quot;" />
+  </Target>
+
+</Project>
