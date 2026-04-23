@@ -27,6 +27,10 @@ namespace BakuonPrivateServerMod
         // Photon Chat 用のプレイヤー固有 ID（初回起動時に自動生成・永続化）
         internal static ConfigEntry<string> ConfigUniquePlayerId;
 
+        // 匿名モード時の名前バリエーション（カンマ区切り、前半＋後半＋番号で合成される）
+        internal static ConfigEntry<string> ConfigAnonymousPrefixes;
+        internal static ConfigEntry<string> ConfigAnonymousSuffixes;
+
         private void Awake()
         {
             Logger = base.Logger;
@@ -54,6 +58,18 @@ namespace BakuonPrivateServerMod
                 "UniquePlayerId",
                 "",
                 "Photon Chat 用のプレイヤー固有 ID（自動生成）。変更不要。");
+
+            ConfigAnonymousPrefixes = Config.Bind(
+                "Anonymous",
+                "Prefixes",
+                "名無し,匿名の,一般通過,謎の,通りすがりの,流浪の,正体不明の,無名の,影の",
+                "匿名名の前半バリエーション（カンマ区切り）。前半×後半×番号で名前が決まる。");
+
+            ConfigAnonymousSuffixes = Config.Bind(
+                "Anonymous",
+                "Suffixes",
+                "志士,侍,浪人,脱藩野郎,刺客,剣豪,探偵,脱走兵",
+                "匿名名の後半バリエーション（カンマ区切り）。前半×後半×番号で名前が決まる。");
 
             // 初回起動時のみ固有 ID を生成して保存する
             if (string.IsNullOrEmpty(ConfigUniquePlayerId.Value))

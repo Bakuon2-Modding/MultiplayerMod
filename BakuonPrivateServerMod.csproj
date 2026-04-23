@@ -51,6 +51,12 @@
       <Private>False</Private>
     </Reference>
 
+    <!-- Photon3Unity3D（ExitGames.Client.Photon.Hashtable 等） -->
+    <Reference Include="Photon3Unity3D">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\Photon3Unity3D.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
     <!-- OfflinePatch参照（OnlineMode クラスへのアクセス） -->
     <Reference Include="BakuonOfflinePatch">
       <HintPath>$(GamePath)\BepInEx\plugins\BakuonOfflinePatch.dll</HintPath>

@@ -17,7 +17,12 @@ namespace BakuonPrivateServerMod
         private bool onTitleScene = false;
         private string inputAppId = "";
         private string inputChatAppId = "";
-        private string inputRegion = "jp";
+        private bool inputAnonymous = false;
+
+        // GUILayout.Window 用
+        private const int WindowId = 98764;
+        private Rect dialogRect = new Rect(0, 0, 520, 280);
+        private bool dialogRectInitialized = false;
 
         private void Awake()
         {
@@ -38,7 +43,6 @@ namespace BakuonPrivateServerMod
                 showDialog = false;
         }
 
-        // タイトルシーン開始時にパッチから呼ぶ
         internal void NotifyTitleSceneStarted()
         {
             onTitleScene = true;
@@ -53,70 +57,112 @@ namespace BakuonPrivateServerMod
             float vw = Screen.width / scale;
             float vh = Screen.height / scale;
 
+            // メインボタン＆接続済みラベルはデフォルトの半透明スタイルのまま
             if (!showDialog)
+            {
                 DrawMainButton(vw, vh);
-            else
-                DrawDialog(vw, vh);
+                return;
+            }
+
+            // ダイアログ表示時のみ、白背景タイトル画面でも読めるよう濃い背景を適用
+            var prevBg = GUI.backgroundColor;
+            var prevContent = GUI.contentColor;
+            var prevGuiColor = GUI.color;
+
+            GUI.backgroundColor = new Color(0.08f, 0.08f, 0.12f, 1f);
+            GUI.contentColor = Color.white;
+
+            if (!dialogRectInitialized)
+            {
+                dialogRect.x = (vw - dialogRect.width) / 2f;
+                dialogRect.y = (vh - dialogRect.height) / 2f;
+                dialogRectInitialized = true;
+            }
+
+            GUI.color = new Color(0f, 0f, 0f, 0.92f);
+            GUI.DrawTexture(dialogRect, Texture2D.whiteTexture);
+            GUI.color = prevGuiColor;
+
+            dialogRect = GUILayout.Window(WindowId, dialogRect, DrawDialogWindow, "マルチプレイ接続 (Photon Cloud)");
+
+            GUI.backgroundColor = prevBg;
+            GUI.contentColor = prevContent;
+            GUI.color = prevGuiColor;
         }
 
         private void DrawMainButton(float vw, float vh)
         {
+            const float btnW = 210f;
+            const float btnH = 40f;
+            const float statusW = 210f;
+            const float statusH = 28f;
+            float btnX = (vw - btnW) / 2f;
+
             if (OnlineMode.IsActive)
             {
-                GUI.Box(new Rect(vw - 220, vh - 96, 210, 28), "");
-                GUI.Label(new Rect(vw - 215, vh - 93, 205, 22), "マルチプレイ: 接続済み");
+                float statusX = (vw - statusW) / 2f;
+                GUI.Box(new Rect(statusX, vh - 96, statusW, statusH), "");
+                GUI.Label(new Rect(statusX + 5, vh - 93, statusW - 10, 22), "マルチプレイ: 接続済み");
             }
 
-            if (GUI.Button(new Rect(vw - 220, vh - 60, 210, 40), "マルチプレイ接続"))
+            if (GUI.Button(new Rect(btnX, vh - 60, btnW, btnH), "マルチプレイ接続"))
             {
                 inputAppId = PrivateServerPlugin.ConfigAppId.Value;
                 inputChatAppId = PrivateServerPlugin.ConfigChatAppId.Value;
-                inputRegion = PrivateServerPlugin.ConfigRegion.Value;
+                dialogRectInitialized = false; // 再センタリング
                 showDialog = true;
             }
         }
 
-        private void DrawDialog(float vw, float vh)
+        private void DrawDialogWindow(int id)
         {
-            const float dw = 500f;
-            const float dh = 260f;
-            float dx = (vw - dw) / 2f;
-            float dy = (vh - dh) / 2f;
+            GUILayout.Space(6);
 
-            GUI.Box(new Rect(dx, dy, dw, dh), "マルチプレイ接続 (Photon Cloud)");
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("App ID (PUN):", GUILayout.Width(110));
+            inputAppId = GUILayout.TextField(inputAppId, GUILayout.ExpandWidth(true));
+            GUILayout.EndHorizontal();
 
-            GUI.Label(new Rect(dx + 20, dy + 50, 100, 24), "App ID (PUN):");
-            inputAppId = GUI.TextField(new Rect(dx + 125, dy + 50, 355, 24), inputAppId);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("App ID (Chat):", GUILayout.Width(110));
+            inputChatAppId = GUILayout.TextField(inputChatAppId, GUILayout.ExpandWidth(true));
+            GUILayout.EndHorizontal();
 
-            GUI.Label(new Rect(dx + 20, dy + 85, 100, 24), "App ID (Chat):");
-            inputChatAppId = GUI.TextField(new Rect(dx + 125, dy + 85, 355, 24), inputChatAppId);
+            GUILayout.Space(4);
 
-            GUI.Label(new Rect(dx + 20, dy + 120, 100, 24), "リージョン:");
-            inputRegion = GUI.TextField(new Rect(dx + 125, dy + 120, 120, 24), inputRegion);
-            GUI.Label(new Rect(dx + 255, dy + 120, 230, 24), "※全員同じ値にすること");
+            inputAnonymous = GUILayout.Toggle(inputAnonymous, " 匿名で参加（名前がランダム匿名化されます）");
+
+            GUILayout.Space(4);
 
             if (OnlineMode.IsActive)
             {
-                GUI.Label(new Rect(dx + 20, dy + 155, 460, 22), "状態: 接続済み");
+                string status = AnonymousMode.IsActive && AnonymousMode.AssignedName != null
+                    ? string.Format("状態: 接続済み（匿名: {0}）", AnonymousMode.AssignedName)
+                    : "状態: 接続済み";
+                GUILayout.Label(status);
             }
 
-            if (GUI.Button(new Rect(dx + 60, dy + 210, 130, 32), "接続する"))
+            GUILayout.FlexibleSpace();
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("接続する", GUILayout.Height(30)))
             {
-                Connect(inputAppId, inputChatAppId, inputRegion);
+                Connect(inputAppId, inputChatAppId);
             }
-
-            if (OnlineMode.IsActive && GUI.Button(new Rect(dx + 200, dy + 210, 80, 32), "切断"))
+            if (OnlineMode.IsActive && GUILayout.Button("切断", GUILayout.Height(30), GUILayout.Width(80)))
             {
                 Disconnect();
             }
-
-            if (GUI.Button(new Rect(dx + 350, dy + 210, 130, 32), "キャンセル"))
+            if (GUILayout.Button("キャンセル", GUILayout.Height(30), GUILayout.Width(120)))
             {
                 showDialog = false;
             }
+            GUILayout.EndHorizontal();
+
+            GUI.DragWindow(new Rect(0, 0, dialogRect.width, 20));
         }
 
-        private void Connect(string appId, string chatAppId, string region)
+        private void Connect(string appId, string chatAppId)
         {
             appId = appId.Trim();
             if (string.IsNullOrEmpty(appId))
@@ -133,13 +179,8 @@ namespace BakuonPrivateServerMod
                 PrivateServerPlugin.ConfigChatAppId.Value = chatAppId;
             }
 
-            region = region.Trim().ToLower();
-            if (string.IsNullOrEmpty(region)) region = "jp";
-            PrivateServerPlugin.ConfigRegion.Value = region;
+            // リージョンは jp 固定（設定ファイルの値はそのまま使う）
 
-            // Photon Chat のユーザー識別に固有 ID を設定する。
-            // 全員が "OfflineUser" のままだと Photon Chat が同一ユーザーと判断して
-            // 互いをキックし合うため、インストール固有の ID に上書きする。
             var gm = SingletonMonoBehaviour<GameManager>.Instance;
             if (gm != null)
             {
@@ -147,14 +188,25 @@ namespace BakuonPrivateServerMod
                 LogHelper.LogInfo($"[ConnectWindow] userID を固有 ID に設定: {gm.userID}");
             }
 
+            if (inputAnonymous)
+                AnonymousMode.Activate();
+            else
+                AnonymousMode.Deactivate();
+
             OnlineMode.IsActive = true;
             showDialog = false;
 
-            LogHelper.LogInfo($"[ConnectWindow] マルチプレイモード有効: AppId={appId.Substring(0, System.Math.Min(8, appId.Length))}...");
+            LogHelper.LogInfo(string.Format("[ConnectWindow] マルチプレイモード有効: AppId={0}... 匿名={1}",
+                appId.Substring(0, System.Math.Min(8, appId.Length)), inputAnonymous));
         }
 
         private void Disconnect()
         {
+            var gm = SingletonMonoBehaviour<GameManager>.Instance;
+            if (gm != null)
+                AnonymousMode.OnDisconnected(gm);
+            AnonymousMode.Deactivate();
+
             OnlineMode.IsActive = false;
             showDialog = false;
             LogHelper.LogInfo("[ConnectWindow] マルチプレイモード無効");
