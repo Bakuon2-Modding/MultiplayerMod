@@ -5,7 +5,7 @@ using HarmonyLib;
 
 namespace BakuonPrivateServerMod
 {
-    // ルーム参加時: 匿名名を確定し、GameManager.playerName と isAccessoryEnabled を書き換える。
+    // ルーム参加時: 匿名名を確定し、GameManager.playerName を書き換える。
     // 全匿名名が使用中で確保できなかった場合はユーザーに通知して接続を中止する。
     [HarmonyPatch(typeof(PUNController), "OnJoinedRoom")]
     public static class PUNController_OnJoinedRoom_Anonymous_Patch
@@ -23,14 +23,14 @@ namespace BakuonPrivateServerMod
             gm.ShowAlartWindow("匿名モード",
                 "すべての匿名名が使用中です。\n別の名前バリエーションを追加するか、\n時間をおいてからお試しください。");
 
-            AnonymousMode.OnDisconnected(gm); // playerName と isAccessoryEnabled を復元
+            AnonymousMode.OnDisconnected(gm);
             AnonymousMode.Deactivate();
             OnlineMode.IsActive = false;
             PhotonNetwork.Disconnect();
         }
     }
 
-    // Photon 切断時: playerName と isAccessoryEnabled を復元する
+    // Photon 切断時: playerName を復元する
     [HarmonyPatch(typeof(PUNController), "OnDisconnectedFromPhoton")]
     public static class PUNController_OnDisconnectedFromPhoton_Anonymous_Patch
     {
@@ -81,15 +81,11 @@ namespace BakuonPrivateServerMod
         }
     }
 
-    // ===== フィールドでの自分のアクセサリ RPC 送信を止める =====
+    // ===== 自分のアクセサリ RPC 送信を止める =====
     //
-    // 匿名者が syncMyAccessory / OnPhotonPlayerConnected から呼ぶ
+    // 匿名者の syncMyAccessory / OnPhotonPlayerConnected が呼ぶ
     //   myPhotonView.RPC("generateAccessoryPrefab", ...)
     // だけを阻止する。ローカル表示や他の RPC 呼び出しには一切影響しない。
-    //
-    // 受信側で匿名者自身から見たアクセサリの非表示は、GameManager.isAccessoryEnabled
-    // を false に強制することでゲーム本来のロジックに任せる（generateAccessoryPrefab
-    // 内の isAccessoryEnabled チェックで描画がスキップされる）。
 
     // PhotonView.RPC(string, PhotonTargets, params object[]) をパッチ
     [HarmonyPatch(typeof(PhotonView), "RPC", new Type[] { typeof(string), typeof(PhotonTargets), typeof(object[]) })]
@@ -98,7 +94,7 @@ namespace BakuonPrivateServerMod
         static bool Prefix(string methodName)
         {
             if (AnonymousMode.IsActive && methodName == "generateAccessoryPrefab")
-                return false; // 匿名時はアクセサリ情報を他プレイヤーへ送信しない
+                return false;
             return true;
         }
     }
@@ -110,59 +106,68 @@ namespace BakuonPrivateServerMod
         static bool Prefix(string methodName)
         {
             if (AnonymousMode.IsActive && methodName == "generateAccessoryPrefab")
-                return false; // 新規参加者への再送も阻止
+                return false;
             return true;
         }
     }
 
-    // ===== 匿名モード中の設定画面ロック =====
-
-    // 匿名モード中はアクセサリ表示 ON ボタンを無効化する
-    // （_flag == true が ON 操作、_flag == false は OFF ダイアログを開く操作）
-    [HarmonyPatch(typeof(ConfigScreenManager), "PressedAccessorySettingButton")]
-    public static class ConfigScreenManager_PressedAccessorySettingButton_Anonymous_Patch
-    {
-        static bool Prefix(bool _flag)
-        {
-            if (!AnonymousMode.IsActive) return true;
-            var gm = SingletonMonoBehaviour<GameManager>.Instance;
-            if (gm != null)
-                gm.ShowAlartWindow("匿名モード", "匿名参加中はアクセサリ表示設定を変更できません。\n切断すると元の設定に戻ります。");
-            return false;
-        }
-    }
-
-    // 匿名モード中は OFF 側の確定処理もブロック（統一的に変更不可とする）
-    [HarmonyPatch(typeof(ConfigScreenManager), "ApplyAccessoryOff")]
-    public static class ConfigScreenManager_ApplyAccessoryOff_Anonymous_Patch
+    // ===== 他人のアクセサリを匿名者に表示しない =====
+    //
+    // 設定値 gm.isAccessoryEnabled を書き換える方式は、不慮のセーブ処理で値が
+    // 永続化される危険があるため採用しない。代わりに表示処理そのものを乗っ取る。
+    // gm.isAccessoryEnabled は一切触らないので、ユーザー本来の設定値が常に保たれる。
+    [HarmonyPatch(typeof(FieldCharacterAccessoryController), "generateAccessoryPrefab")]
+    public static class FieldCharacterAccessoryController_generateAccessoryPrefab_Anonymous_Patch
     {
         static bool Prefix()
         {
-            if (AnonymousMode.IsActive) return false;
+            if (AnonymousMode.IsActive) return false; // 受信したアクセサリを表示しない
             return true;
         }
     }
 
-    // ApplyConfig 実行時に ES2 へ現在値(false) が保存されないよう、
-    // 一時的にユーザー本来の値へ戻してセーブさせ、終了後に再度 false に戻す。
-    [HarmonyPatch(typeof(ConfigScreenManager), "ApplyConfig")]
-    public static class ConfigScreenManager_ApplyConfig_Anonymous_Patch
+    // ===== セーブデータ保護 =====
+
+    // OfflinePatch の SaveAllData が匿名名を ES2 に保存してしまうのを防ぐ。
+    // 匿名モード中のみ、セーブ直前に gm.playerName を OriginalPlayerName に差し替え、
+    // セーブ後に匿名名へ戻す。これで再起動後も本来のプレイヤー名が入力欄に出る。
+    [HarmonyPatch(typeof(OfflineSaveDataManager), "SaveAllData")]
+    [HarmonyPriority(Priority.First)]
+    public static class OfflineSaveDataManager_SaveAllData_Anonymous_Patch
     {
         static void Prefix()
         {
             if (!AnonymousMode.IsActive) return;
-            if (!AnonymousMode.OriginalAccessoryEnabled.HasValue) return;
+            if (AnonymousMode.OriginalPlayerName == null) return;
             var gm = SingletonMonoBehaviour<GameManager>.Instance;
             if (gm != null)
-                gm.isAccessoryEnabled = AnonymousMode.OriginalAccessoryEnabled.Value;
+                gm.playerName = AnonymousMode.OriginalPlayerName;
         }
 
         static void Postfix()
         {
             if (!AnonymousMode.IsActive) return;
+            if (AnonymousMode.AssignedName == null) return;
             var gm = SingletonMonoBehaviour<GameManager>.Instance;
             if (gm != null)
-                gm.isAccessoryEnabled = false;
+                gm.playerName = AnonymousMode.AssignedName;
+        }
+    }
+
+    // OfflinePatch の SavePlayerName が匿名中に直接呼ばれた場合も念のため保護する。
+    // 匿名名が引数に渡された場合のみスキップ、本来の名前なら通す。
+    [HarmonyPatch(typeof(OfflineSaveDataManager), "SavePlayerName")]
+    public static class OfflineSaveDataManager_SavePlayerName_Anonymous_Patch
+    {
+        static bool Prefix(string name)
+        {
+            if (!AnonymousMode.IsActive) return true;
+            if (name == AnonymousMode.AssignedName)
+            {
+                LogHelper.LogInfo("[AnonymousMode] SavePlayerName(匿名名) をスキップ");
+                return false;
+            }
+            return true;
         }
     }
 }

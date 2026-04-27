@@ -13,9 +13,6 @@ namespace BakuonPrivateServerMod
         // Connect() 前の本来の playerName（切断時に復元するために保存）
         internal static string OriginalPlayerName = null;
 
-        // 匿名モード開始前の isAccessoryEnabled 値（切断時に復元してセーブデータを壊さない）
-        internal static bool? OriginalAccessoryEnabled = null;
-
         // 匿名名候補を Fisher-Yates でシャッフルするための乱数生成器
         private static readonly System.Random rng = new System.Random();
 
@@ -88,11 +85,6 @@ namespace BakuonPrivateServerMod
             AssignedName = chosen;
             gm.playerName = AssignedName;
 
-            // ゲーム本来の設定 isAccessoryEnabled を強制 OFF
-            if (OriginalAccessoryEnabled == null)
-                OriginalAccessoryEnabled = gm.isAccessoryEnabled;
-            gm.isAccessoryEnabled = false;
-
             // Photon プレイヤーカスタムプロパティに匿名フラグと名前を設定
             var props = new Hashtable();
             props["IsAnon"] = true;
@@ -103,16 +95,10 @@ namespace BakuonPrivateServerMod
             return true;
         }
 
-        // 切断時に元の playerName と isAccessoryEnabled を復元する
+        // 切断時に元の playerName を復元する。
+        // isAccessoryEnabled は触っていないので復元不要。
         internal static void OnDisconnected(GameManager gm)
         {
-            if (OriginalAccessoryEnabled.HasValue)
-            {
-                gm.isAccessoryEnabled = OriginalAccessoryEnabled.Value;
-                LogHelper.LogInfo(string.Format("[AnonymousMode] isAccessoryEnabled を復元: {0}", OriginalAccessoryEnabled.Value));
-                OriginalAccessoryEnabled = null;
-            }
-
             if (OriginalPlayerName == null) return;
             gm.playerName = OriginalPlayerName;
             LogHelper.LogInfo(string.Format("[AnonymousMode] playerName を復元: {0}", OriginalPlayerName));

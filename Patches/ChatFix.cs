@@ -57,21 +57,62 @@ namespace BakuonPrivateServerMod
     }
 
     // ==========================================
-    // OnConnected 診断ログ
+    // OnConnected で currentRoomChatChannel を再購読（保険）
     // ==========================================
+    // オリジナルの OnConnected は PhotonNetwork.inRoom を見て購読するが、
+    // ルーム参加直後に OnConnected が走ると inRoom が間に合わない場合がある。
+    // currentRoomChatChannel（OnJoinedRoom で事前セット済み）を必ず購読する。
     [HarmonyPatch(typeof(PhotonChatManager), "OnConnected")]
-    public static class PhotonChatManager_OnConnected_Log_Patch
+    public static class PhotonChatManager_OnConnected_SubscribeFix_Patch
     {
         static void Postfix()
         {
             if (!OnlineMode.IsActive) return;
             try
             {
-                string channel = SingletonMonoBehaviour<GameManager>.Instance.currentRoomChatChannel;
+                var chatManager = SingletonMonoBehaviour<PhotonChatManager>.Instance;
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                if (chatManager == null || chatManager.chatClient == null || gm == null) return;
+
+                string channel = gm.currentRoomChatChannel;
                 LogHelper.LogInfo(
                     $"[ChatFix] Chat OnConnected: inRoom={PhotonNetwork.inRoom}, " +
                     $"roomName='{(PhotonNetwork.room != null ? PhotonNetwork.room.Name : "null")}', " +
                     $"currentRoomChatChannel='{channel}'");
+
+                if (string.IsNullOrEmpty(channel)) return;
+                if (!chatManager.chatClient.CanChat) return;
+
+                if (!chatManager.chatClient.CanChatInChannel(channel))
+                {
+                    chatManager.chatClient.Subscribe(new string[] { channel });
+                    LogHelper.LogInfo($"[ChatFix] OnConnected Subscribe requested: '{channel}'");
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError($"[ChatFix] OnConnected SubscribeFix error: {ex}");
+            }
+        }
+    }
+
+    // ==========================================
+    // OnSubscribed 診断ログ（購読応答確認用）
+    // ==========================================
+    [HarmonyPatch(typeof(PhotonChatManager), "OnSubscribed")]
+    public static class PhotonChatManager_OnSubscribed_Log_Patch
+    {
+        static void Postfix(string[] channels, bool[] results)
+        {
+            if (!OnlineMode.IsActive) return;
+            try
+            {
+                if (channels == null) return;
+                for (int i = 0; i < channels.Length; i++)
+                {
+                    bool ok = results != null && i < results.Length && results[i];
+                    LogHelper.LogInfo($"[ChatFix] OnSubscribed: '{channels[i]}' result={ok}");
+                }
             }
             catch { }
         }
