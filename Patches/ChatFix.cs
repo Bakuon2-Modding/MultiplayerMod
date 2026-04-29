@@ -119,6 +119,35 @@ namespace BakuonPrivateServerMod
     }
 
     // ==========================================
+    // PhotonChatManager.Connect() を Photon Master 接続後まで遅延
+    // ==========================================
+    // PhotonChatManager.Update のタイマーは userID != "" になった瞬間に
+    // Connect() を呼ぶため、GMMode が userID を確定する前
+    // （例: "@Master_local_anon" の中間状態）でも Photon Chat 接続が
+    // 走ってしまう。chatClient.UserName はその時の userID で固定され、
+    // 後から GMMode が "@Master_local_レモンキャンディ" に上書きしても
+    // UserName は変わらない。echo の sender と myPlayerObject.myUserID が
+    // 不一致になり、吹き出し/チャットログが表示されない。
+    // → Photon Master 接続後まで Connect を抑止し、最終形 userID で
+    //   Photon Chat に接続させる。
+    [HarmonyPatch(typeof(PhotonChatManager), "Connect")]
+    [HarmonyPriority(Priority.High)]
+    public static class PhotonChatManager_Connect_Gate_Patch
+    {
+        static bool Prefix()
+        {
+            if (!OnlineMode.IsActive) return true;
+            if (!PhotonNetwork.connected)
+            {
+                // Master 未接続中は Connect しない。
+                // 次の Update タイマー（5秒後）で再評価される。
+                return false;
+            }
+            return true;
+        }
+    }
+
+    // ==========================================
     // PhotonChatManager.Connect() の UserName を固有IDに強制
     // ==========================================
     // Connect() 内で UserName = gm.userID を使う。

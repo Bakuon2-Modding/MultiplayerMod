@@ -1,0 +1,678 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using BakuonOfflinePatch;
+using HarmonyLib;
+using UnityEngine;
+
+namespace BakuonPrivateServerMod
+{
+    // ==========================================
+    // MyCard 模擬パッチ群（PrivateServer モード）
+    // ==========================================
+    //
+    // OfflinePatch の同種パッチ (UIPatches.cs) は PhotonNetwork.offlineMode == true でしか
+    // 動かないため、PrivateServer 接続中は素通りして NCMB を直叩きしてしまう。
+    //
+    // ここでは OnlineMode.IsActive == true の場合に限り NCMB 呼び出しをローカル処理に
+    // 差し替え、SocialStore でサーバー固有 JSON へ永続化する。
+    // OfflinePatch の Prefix が並走しても両者ともガード条件で短絡するので干渉しない。
+
+    internal static class MyCardLocal
+    {
+        // SocialStore + GameManager から自分用の UserInformation を組み立てる。
+        // OfflinePatch.MyCardBoardHelper.CreateLocalPlayerUserInformation の PrivateServer 版。
+        internal static UserInformation CreateSelfUserInformation(GameManager gm)
+        {
+            var data = SocialStore.Current.myCard;
+
+            UserInformation userInfo = new UserInformation();
+            userInfo.userID = gm.userID ?? "@PrivateServerPlayer";
+            userInfo.playerName = gm.playerName ?? "Player";
+            userInfo.subPlayerName = data.subPlayerName ?? "";
+            userInfo.comment = data.comment ?? "";
+            userInfo.tapWord = data.tapWord ?? "";
+            userInfo.tapEmotionID = string.IsNullOrEmpty(data.tapEmotionID) ? "0" : data.tapEmotionID;
+            userInfo.guildName = gm.myGuildName ?? "";
+            userInfo.countryID = 0;
+            userInfo.goodCount = data.goodCount;
+            userInfo.avaterEquipAccessoryList = new List<string>();
+
+            // アバター: 保存値が空なら現在の primaryUnit / 装備をデフォルトとして採用
+            if (!string.IsNullOrEmpty(data.avaterUnitID))
+            {
+                userInfo.avaterUnitID = data.avaterUnitID;
+            }
+            else if (gm.primaryUnitData != null)
+            {
+                userInfo.avaterUnitID = ((int)gm.primaryUnitData.unitID).ToString();
+            }
+            else
+            {
+                userInfo.avaterUnitID = "0";
+            }
+
+            if (data.avaterEquipAccessoryList != null && data.avaterEquipAccessoryList.Count > 0)
+            {
+                userInfo.avaterEquipAccessoryList = new List<string>(data.avaterEquipAccessoryList);
+            }
+            else if (gm.primaryUnitData != null && gm.primaryUnitData.equipAccessoryList != null)
+            {
+                userInfo.avaterEquipAccessoryList = new List<string>(gm.primaryUnitData.equipAccessoryList);
+            }
+
+            return userInfo;
+        }
+
+        // PhotonNetwork から情報が取れない他プレイヤー向けの最小スタブ。
+        // 自分のデータを流用すると「他人をタップしても自分のカードが表示される」
+        // という問題が起きるため、必ず空フィールドで埋める。
+        internal static UserInformation CreateStubUserInformation(string userId)
+        {
+            return new UserInformation
+            {
+                userID = userId,
+                playerName = userId,
+                subPlayerName = "",
+                comment = "(情報取得不可)",
+                tapWord = "",
+                tapEmotionID = "0",
+                guildName = "",
+                countryID = 0,
+                goodCount = 0,
+                avaterUnitID = "0",
+                avaterEquipAccessoryList = new List<string>()
+            };
+        }
+
+        // gm.userInformationList に自分のエントリを 1 つ揃える（重複なら更新、無ければ追加）。
+        internal static UserInformation EnsureSelfInList(GameManager gm)
+        {
+            UserInformation built = CreateSelfUserInformation(gm);
+            for (int i = 0; i < gm.userInformationList.Count; i++)
+            {
+                if (gm.userInformationList[i].userID == built.userID)
+                {
+                    gm.userInformationList[i] = built;
+                    return built;
+                }
+            }
+            gm.userInformationList.Add(built);
+            return built;
+        }
+
+        internal static void SetIsBusyFalse(NCMBManager mgr)
+        {
+            var f = typeof(NCMBManager).GetField("isBusy",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            if (f != null) f.SetValue(mgr, false);
+        }
+
+        internal static void RunFinishedDelegate(NCMBManager mgr, bool result)
+        {
+            var m = typeof(NCMBManager).GetMethod("RunDelegateOnFinishedNetworkProcess",
+                BindingFlags.Public | BindingFlags.Instance);
+            if (m != null) m.Invoke(mgr, new object[] { result });
+        }
+    }
+
+
+    // ==========================================
+    // GetUserInformation: 自分のカードを SocialStore から組み立てて返す
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "GetUserInformation")]
+    public static class NCMBManager_GetUserInformation_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance, List<string> _list, List<string> _originalList)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                // 自分: SocialStore から自カードを再構築。
+                // 他プレイヤー: PhotonNetwork.playerList から CustomProperties で取得。
+                //   見つからなければ最低限のスタブ (userID とプレースホルダ名のみ) で返す。
+                foreach (string userId in _originalList)
+                {
+                    if (userId == gm.userID)
+                    {
+                        MyCardLocal.EnsureSelfInList(gm);
+                        continue;
+                    }
+
+                    UserInformation fresh = MyCardBroadcast.TryReadFor(userId);
+                    if (fresh == null)
+                    {
+                        // 既にキャッシュ済みならそれを温存。未キャッシュならスタブ。
+                        bool exists = false;
+                        foreach (var u in gm.userInformationList)
+                        {
+                            if (u.userID == userId) { exists = true; break; }
+                        }
+                        if (!exists)
+                        {
+                            gm.userInformationList.Add(MyCardLocal.CreateStubUserInformation(userId));
+                        }
+                    }
+                    else
+                    {
+                        // Photon から最新を取れたので置き換える
+                        bool replaced = false;
+                        for (int i = 0; i < gm.userInformationList.Count; i++)
+                        {
+                            if (gm.userInformationList[i].userID == userId)
+                            {
+                                gm.userInformationList[i] = fresh;
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) gm.userInformationList.Add(fresh);
+                    }
+                }
+
+                if (gm.delegateOnGotUserInformation != null)
+                {
+                    gm.delegateOnGotUserInformation(_originalList, true);
+                }
+                gm.initializeDelegate();
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[GetUserInformation/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // SaveMyCardEditResult: マイカード編集（名前・コメント・タップワード）を SocialStore へ
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "SaveMyCardEditResult")]
+    public static class NCMBManager_SaveMyCardEditResult_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance, string _userID, string _subPlayerName,
+            string _comment, string _tapWord, string _enumEmotionID)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                // メモリ側を更新
+                foreach (var u in gm.userInformationList)
+                {
+                    if (u.userID == _userID)
+                    {
+                        u.subPlayerName = _subPlayerName;
+                        u.comment = _comment;
+                        u.tapWord = _tapWord;
+                        u.tapEmotionID = _enumEmotionID;
+                    }
+                }
+
+                // 自分のカード編集なら SocialStore を更新して永続化、Photon にも公開
+                if (_userID == gm.userID)
+                {
+                    var card = SocialStore.Current.myCard;
+                    card.subPlayerName = _subPlayerName ?? "";
+                    card.comment = _comment ?? "";
+                    card.tapWord = _tapWord ?? "";
+                    card.tapEmotionID = string.IsNullOrEmpty(_enumEmotionID) ? "0" : _enumEmotionID;
+                    SocialStore.SaveCurrent();
+                    MyCardBroadcast.PublishSelf(gm);
+                }
+
+                gm.ShowSystemMessage("マイカードを更新しました");
+
+                SingletonMonoBehaviour<MenuScreenManager>.Instance.CloseMyCardEditor();
+                List<string> list = new List<string> { _userID };
+                gm.delegateOnGotUserInformation = SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowMyCardFront;
+                gm.GetUserInformation(list);
+
+                gm.IncrementMissionAchievement(MissionData.enumMissionID.Once_EditMyCard, 1);
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[SaveMyCardEditResult/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // SaveMyCardAvater: マイカードのキャラ・装備設定を SocialStore へ
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "SaveMyCardAvater")]
+    public static class NCMBManager_SaveMyCardAvater_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance, string _userID, string _avaterUnitID,
+            List<string> _avaterAccessoryList)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                foreach (var u in gm.userInformationList)
+                {
+                    if (u.userID == _userID)
+                    {
+                        u.avaterUnitID = _avaterUnitID;
+                        u.avaterEquipAccessoryList = _avaterAccessoryList;
+                    }
+                }
+
+                if (_userID == gm.userID)
+                {
+                    var card = SocialStore.Current.myCard;
+                    card.avaterUnitID = _avaterUnitID ?? "";
+                    card.avaterEquipAccessoryList = _avaterAccessoryList != null
+                        ? new List<string>(_avaterAccessoryList)
+                        : new List<string>();
+                    SocialStore.SaveCurrent();
+                    MyCardBroadcast.PublishSelf(gm);
+                }
+
+                gm.ShowSystemMessage("マイカードキャラクターを更新しました");
+
+                SingletonMonoBehaviour<MenuScreenManager>.Instance.CloseMyCardEditor();
+                List<string> list = new List<string> { _userID };
+                gm.delegateOnGotUserInformation = SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowMyCardFront;
+                gm.GetUserInformation(list);
+
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[SaveMyCardAvater/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // IncrementGoodCount: いいね（ローカル + 永続化）
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "IncrementGoodCount")]
+    public static class NCMBManager_IncrementGoodCount_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance, string _userID)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                SingletonMonoBehaviour<AudioManager>.Instance.PlaySE("ok");
+                gm.ShowSystemMessage("「いいね！」しました");
+
+                foreach (var u in gm.userInformationList)
+                {
+                    if (u.userID == _userID) u.goodCount++;
+                }
+
+                if (_userID == gm.userID)
+                {
+                    SocialStore.Current.myCard.goodCount++;
+                    SocialStore.SaveCurrent();
+                }
+
+                var delF = typeof(NCMBManager).GetField("delegateOnFinishedNetworkProcess",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                if (delF != null)
+                {
+                    var del = delF.GetValue(__instance) as Action<bool>;
+                    if (del != null) del(true);
+                }
+
+                var addM = typeof(NCMBManager).GetMethod("AddGiveGoodUser",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                if (addM != null) addM.Invoke(__instance, new object[] { _userID });
+
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[IncrementGoodCount/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // GetUserInformation_FromUserName: 名前検索 → 自分のカードのみフォールバック
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "GetUserInformation_FromUserName")]
+    public static class NCMBManager_GetUserInformation_FromUserName_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance, List<string> _list, List<string> _originalList)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                foreach (string userId in _originalList)
+                {
+                    if (userId == gm.userID)
+                    {
+                        MyCardLocal.EnsureSelfInList(gm);
+                        continue;
+                    }
+
+                    UserInformation fresh = MyCardBroadcast.TryReadFor(userId);
+                    if (fresh == null)
+                    {
+                        bool exists = false;
+                        foreach (var u in gm.userInformationList)
+                        {
+                            if (u.userID == userId) { exists = true; break; }
+                        }
+                        if (!exists)
+                        {
+                            gm.userInformationList.Add(MyCardLocal.CreateStubUserInformation(userId));
+                        }
+                    }
+                    else
+                    {
+                        bool replaced = false;
+                        for (int i = 0; i < gm.userInformationList.Count; i++)
+                        {
+                            if (gm.userInformationList[i].userID == userId)
+                            {
+                                gm.userInformationList[i] = fresh;
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) gm.userInformationList.Add(fresh);
+                    }
+                }
+
+                if (gm.delegateOnGotUserInformation != null)
+                {
+                    gm.delegateOnGotUserInformation(_originalList, true);
+                }
+                gm.initializeDelegate();
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[GetUserInformation_FromUserName/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // GetUserInformation_MyCardBoard: マイカード掲示板（自分のカードを 1 枚表示）
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "GetUserInformation_MyCardBoard")]
+    public static class NCMBManager_GetUserInformation_MyCardBoard_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                var ctrl = SingletonMonoBehaviour<MyCardScreenController>.Instance;
+                if (ctrl != null)
+                {
+                    UserInformation ui = MyCardLocal.CreateSelfUserInformation(gm);
+                    ctrl.userInformationList.Clear();
+                    ctrl.userInformationList.Add(ui);
+                    ctrl.RenewMyCardBoard();
+                }
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[GetUserInformation_MyCardBoard/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // GetUserInformation_MyCardBoard_Random: 不要（スキップ）
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "GetUserInformation_MyCardBoard_Random")]
+    public static class NCMBManager_GetUserInformation_MyCardBoard_Random_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance)
+        {
+            if (!OnlineMode.IsActive) return true;
+            MyCardLocal.SetIsBusyFalse(__instance);
+            return false;
+        }
+    }
+
+
+    // ==========================================
+    // MyCardScreenController.Start: PhotonChat 購読をスキップ、自分のカードを直接表示
+    // ==========================================
+    [HarmonyPatch(typeof(MyCardScreenController), "Start")]
+    public static class MyCardScreenController_Start_Online_Patch
+    {
+        static bool Prefix(MyCardScreenController __instance)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                gm.isTwitterEnabled = true;
+                __instance.RenewVisibleDisableImage();
+
+                UserInformation ui = MyCardLocal.CreateSelfUserInformation(gm);
+                __instance.userInformationList.Clear();
+                __instance.userInformationList.Add(ui);
+                __instance.currentUserInformation = ui;
+                __instance.ShowMyCardFront(ui);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[MyCardScreenController.Start/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // MyCardScreenController.Update: PhotonChat 購読リトライをスキップ
+    // ==========================================
+    [HarmonyPatch(typeof(MyCardScreenController), "Update")]
+    public static class MyCardScreenController_Update_Online_Patch
+    {
+        static bool Prefix(MyCardScreenController __instance)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                if (__instance.userInformationList.Count == 0)
+                {
+                    var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                    __instance.userInformationList.Add(MyCardLocal.CreateSelfUserInformation(gm));
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[MyCardScreenController.Update/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // MyCardScreenController.RenewMyCardBoard: PhotonChat をバイパスし直接表示
+    // ==========================================
+    [HarmonyPatch(typeof(MyCardScreenController), "RenewMyCardBoard")]
+    public static class MyCardScreenController_RenewMyCardBoard_Online_Patch
+    {
+        static bool Prefix(MyCardScreenController __instance)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                if (__instance.userInformationList.Count <= 0) return false;
+                var ui = __instance.userInformationList[0];
+                __instance.userInformationList.RemoveAt(0);
+                __instance.currentUserInformation = ui;
+                __instance.ShowMyCardFront(ui);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[MyCardScreenController.RenewMyCardBoard/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // CheckPlayerName_NpcNameChange: 名前変更 NPC の重複チェック
+    // OfflinePatch と同じ NG ワード判定を行い、重複チェックは省略して直接 ChangePlayerName へ。
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "CheckPlayerName_NpcNameChange")]
+    public static class NCMBManager_CheckPlayerName_NpcNameChange_Online_Patch
+    {
+        // OfflinePatch と同一の NG 名リスト
+        private static readonly string[] s_ngNames = new string[]
+        {
+            "坂本", "西郷", "ミケ", "syo君", "K", "M", "O", "N君", "かじゃねこ", "キリザキ君",
+            "モリ子", "N美", "美伊", "ノスタル志士", "獲威", "鋭", "霧崎鋭", "ei", "そっしー", "sossie",
+            "多弁探偵SAKA", "ホームズ西", "パニ山パニ夫", "陰<<イン>>", "奈優", "冬香", "坂木リョウ", "西森タカ", "緑間希乃", "三ヶ原音子",
+            "星野亜香里", "ゲラーマン", "坂本リョウマ", "西郷タカモリ", "緑野マッシュ", "三ヶ野原音狐子", "星野原亜香瑠璃", "一文梨無用之助", "底辺這擦周", "土場敷ぼり夫",
+            "如月ザラギー", "hal"
+        };
+
+        static bool Prefix(NCMBManager __instance, string _userID, string _changedPlayerName, int _price)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                foreach (string ng in s_ngNames)
+                {
+                    if (_changedPlayerName == ng || (_changedPlayerName != null && _changedPlayerName.Contains("GUEST_")))
+                    {
+                        gm.ShowAlartWindow("", "その名前は使用できません");
+                        var fld = typeof(NCMBManager).GetField("delegateOnFinishedNetworkProcess",
+                            BindingFlags.NonPublic | BindingFlags.Instance);
+                        if (fld != null) fld.SetValue(__instance, null);
+                        return false;
+                    }
+                }
+
+                if (string.IsNullOrEmpty(_changedPlayerName))
+                {
+                    gm.ShowAlartWindow("", "名前を入力してください");
+                    var fld = typeof(NCMBManager).GetField("delegateOnFinishedNetworkProcess",
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (fld != null) fld.SetValue(__instance, null);
+                    return false;
+                }
+
+                // 重複チェックは PrivateServer 側で実現できないので即時 ChangePlayerName へ
+                SingletonMonoBehaviour<NCMBManager>.Instance.ChangePlayerName(_userID, _changedPlayerName, _price);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[CheckPlayerName_NpcNameChange/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // ChangePlayerName: 名前変更を gm + Photon + ローカルセーブに反映
+    //   - gm.userInformationList: 該当エントリの playerName を更新
+    //   - PhotonNetwork.playerName: 即時に他クライアントへ反映
+    //   - OfflineSaveDataManager.SavePlayerName: ユーザーの「本来の名前」として永続化
+    //     (AnonymousMode 中は AssignedName と一致しない限り通る = 通常通り保存される)
+    //   - SocialStore は触らない (playerName はサーバー横断のユーザー固有値であり、
+    //     subPlayerName とは別物)
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "ChangePlayerName")]
+    public static class NCMBManager_ChangePlayerName_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance, string _userID, string _changedPlayerName, int _price)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                foreach (var u in gm.userInformationList)
+                {
+                    if (u.userID == _userID) u.playerName = _changedPlayerName;
+                }
+
+                PhotonNetwork.playerName = _changedPlayerName;
+                OfflineSaveDataManager.SavePlayerName(_changedPlayerName);
+
+                MyCardLocal.RunFinishedDelegate(__instance, true);
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[ChangePlayerName/Online] " + ex);
+                return true;
+            }
+        }
+    }
+
+
+    // ==========================================
+    // MyCardScreenController.PressedMyCardOpenButton: 「マイカードを開く」ボタンの補完
+    // ==========================================
+    [HarmonyPatch(typeof(MyCardScreenController), "PressedMyCardOpenButton")]
+    public static class MyCardScreenController_PressedMyCardOpenButton_Online_Patch
+    {
+        static void Prefix(MyCardScreenController __instance)
+        {
+            if (!OnlineMode.IsActive) return;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                if (__instance.currentUserInformation == null
+                    || string.IsNullOrEmpty(__instance.currentUserInformation.userID))
+                {
+                    __instance.currentUserInformation = MyCardLocal.CreateSelfUserInformation(gm);
+                }
+
+                MyCardLocal.EnsureSelfInList(gm);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[PressedMyCardOpenButton/Online] " + ex);
+            }
+        }
+    }
+}

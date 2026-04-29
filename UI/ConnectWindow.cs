@@ -17,7 +17,6 @@ namespace BakuonPrivateServerMod
         private bool onTitleScene = false;
         private string inputAppId = "";
         private string inputChatAppId = "";
-        private bool inputAnonymous = false;
 
         // GUILayout.Window 用
         private const int WindowId = 98764;
@@ -130,16 +129,9 @@ namespace BakuonPrivateServerMod
 
             GUILayout.Space(4);
 
-            inputAnonymous = GUILayout.Toggle(inputAnonymous, " 匿名で参加（名前がランダム匿名化されます）");
-
-            GUILayout.Space(4);
-
             if (OnlineMode.IsActive)
             {
-                string status = AnonymousMode.IsActive && AnonymousMode.AssignedName != null
-                    ? string.Format("状態: 接続済み（匿名: {0}）", AnonymousMode.AssignedName)
-                    : "状態: 接続済み";
-                GUILayout.Label(status);
+                GUILayout.Label("状態: 接続済み");
             }
 
             GUILayout.FlexibleSpace();
@@ -188,16 +180,14 @@ namespace BakuonPrivateServerMod
                 LogHelper.LogInfo($"[ConnectWindow] userID を固有 ID に設定: {gm.userID}");
             }
 
-            if (inputAnonymous)
-                AnonymousMode.Activate();
-            else
-                AnonymousMode.Deactivate();
+            // 匿名モードは UI 非公開のため常に無効化（AnonymousMode 側のコードは残置）
+            AnonymousMode.Deactivate();
 
             OnlineMode.IsActive = true;
             showDialog = false;
 
-            LogHelper.LogInfo(string.Format("[ConnectWindow] マルチプレイモード有効: AppId={0}... 匿名={1}",
-                appId.Substring(0, System.Math.Min(8, appId.Length)), inputAnonymous));
+            LogHelper.LogInfo(string.Format("[ConnectWindow] マルチプレイモード有効: AppId={0}...",
+                appId.Substring(0, System.Math.Min(8, appId.Length))));
         }
 
         private void Disconnect()

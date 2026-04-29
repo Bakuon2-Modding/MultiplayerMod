@@ -51,6 +51,12 @@
       <Private>False</Private>
     </Reference>
 
+    <!-- JsonUtility -->
+    <Reference Include="UnityEngine.JSONSerializeModule">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\UnityEngine.JSONSerializeModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
     <!-- Photon3Unity3D（ExitGames.Client.Photon.Hashtable 等） -->
     <Reference Include="Photon3Unity3D">
       <HintPath>$(GamePath)\bakuon2_Data\Managed\Photon3Unity3D.dll</HintPath>
