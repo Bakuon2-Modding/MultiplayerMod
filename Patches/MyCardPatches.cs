@@ -352,7 +352,16 @@ namespace BakuonPrivateServerMod
 
 
     // ==========================================
-    // GetUserInformation_FromUserName: 名前検索 → 自分のカードのみフォールバック
+    // GetUserInformation_FromUserName: playerName 検索
+    //
+    // 入力 (_list / _originalList) は playerName のリスト (検索クエリ)。userID ではない。
+    // 同一ルーム内のプレイヤーで KEY_PLAYER_NAME が完全一致する者だけをヒットさせ、
+    // userInformationList に追加して isSuccess=true で返す。
+    // 1 件もマッチしなければ isSuccess=false を返し、ゲーム本体が
+    // 「存在しないプレイヤー名です」を表示する。
+    //
+    // 制約: 別ルーム / オフラインのプレイヤーは検索できない (Photon の playerList が
+    // 同一ルームのみだから)。これは PrivateServer モードの本質的制限。
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "GetUserInformation_FromUserName")]
     public static class NCMBManager_GetUserInformation_FromUserName_Online_Patch
@@ -363,47 +372,33 @@ namespace BakuonPrivateServerMod
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                bool anyFound = false;
 
-                foreach (string userId in _originalList)
+                foreach (string queryName in _originalList)
                 {
-                    if (userId == gm.userID)
-                    {
-                        MyCardLocal.EnsureSelfInList(gm);
-                        continue;
-                    }
+                    if (string.IsNullOrEmpty(queryName)) continue;
 
-                    UserInformation fresh = MyCardBroadcast.TryReadFor(userId);
-                    if (fresh == null)
-                    {
-                        bool exists = false;
-                        foreach (var u in gm.userInformationList)
-                        {
-                            if (u.userID == userId) { exists = true; break; }
-                        }
-                        if (!exists)
-                        {
-                            gm.userInformationList.Add(MyCardLocal.CreateStubUserInformation(userId));
-                        }
-                    }
-                    else
+                    var matches = MyCardBroadcast.FindByPlayerName(queryName);
+                    foreach (var m in matches)
                     {
                         bool replaced = false;
                         for (int i = 0; i < gm.userInformationList.Count; i++)
                         {
-                            if (gm.userInformationList[i].userID == userId)
+                            if (gm.userInformationList[i].userID == m.userID)
                             {
-                                gm.userInformationList[i] = fresh;
+                                gm.userInformationList[i] = m;
                                 replaced = true;
                                 break;
                             }
                         }
-                        if (!replaced) gm.userInformationList.Add(fresh);
+                        if (!replaced) gm.userInformationList.Add(m);
+                        anyFound = true;
                     }
                 }
 
                 if (gm.delegateOnGotUserInformation != null)
                 {
-                    gm.delegateOnGotUserInformation(_originalList, true);
+                    gm.delegateOnGotUserInformation(_originalList, anyFound);
                 }
                 gm.initializeDelegate();
                 MyCardLocal.SetIsBusyFalse(__instance);

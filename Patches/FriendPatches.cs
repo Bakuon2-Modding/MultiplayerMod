@@ -112,6 +112,7 @@ namespace BakuonPrivateServerMod
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
                 if (gm == null) return;
                 FriendSync.SaveToStore(gm);
+                MyCardBroadcast.PublishSelf(gm); // followList を Photon にも反映
 
                 // 本来サーバー側で実行されるカード再表示も再現
                 gm.delegateOnGotUserInformation = SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowMyCardFront;
@@ -145,6 +146,7 @@ namespace BakuonPrivateServerMod
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
                 if (gm == null) return;
                 FriendSync.SaveToStore(gm);
+                MyCardBroadcast.PublishSelf(gm); // followList を Photon にも反映
 
                 gm.delegateOnGotUserInformation = SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowMyCardFront;
                 gm.GetUserInformation(new List<string> { _userID });
@@ -219,16 +221,35 @@ namespace BakuonPrivateServerMod
 
 
     // ==========================================
-    // GetFollowerList: 即時成功（フォロワーは原理的に再現不可なので空のまま）
+    // GetFollowerList: 同一ルーム内のプレイヤーから「自分をフォローしている人」を集計
+    //
+    // 各クライアントは PublishSelf 時に自身の followList を CustomProperties に乗せている。
+    // それを逆引きして、自分の userID を含む followList を持つプレイヤーがフォロワー。
+    // 別ルーム / 切断中のフォロワーは再現できないが、同部屋にいる人は正確に表示される。
+    //
+    // 元コードは _skip でページングして再帰呼び出しするが、Photon playerList は
+    // 全件即時取得できるので _skip == 0 のときだけ走査して終わりとする。
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "GetFollowerList")]
     public static class NCMBManager_GetFollowerList_Online_Patch
     {
-        static bool Prefix(NCMBManager __instance)
+        static bool Prefix(NCMBManager __instance, int _skip)
         {
             if (!OnlineMode.IsActive) return true;
             try
             {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                if (gm != null && _skip == 0)
+                {
+                    gm.followerList.Clear();
+                    var followers = MyCardBroadcast.FindFollowersFor(gm.userID);
+                    foreach (var uid in followers)
+                    {
+                        if (!gm.followerList.Contains(uid))
+                            gm.followerList.Add(uid);
+                    }
+                }
+
                 var m = typeof(NCMBManager).GetMethod("RunDelegateOnFinishedNetworkProcess",
                     BindingFlags.Public | BindingFlags.Instance);
                 if (m != null) m.Invoke(__instance, new object[] { true });

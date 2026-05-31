@@ -29,6 +29,7 @@ namespace BakuonPrivateServerMod
         private const string KEY_GUILD_NAME     = "BkGld";   // string  guildName
         private const string KEY_COUNTRY        = "BkCty";   // int     countryID
         private const string KEY_PLAYER_NAME    = "BkPnm";   // string  playerName (匿名でなければ本来の名前)
+        private const string KEY_FOLLOW_LIST    = "BkFol";   // string  CSV joined userIDs this player follows
 
         // 自分の現在の MyCard 状態（SocialStore + GameManager の合成）を Photon に公開する。
         // 失敗してもゲーム本体には影響を出さない（ログのみ）。
@@ -70,6 +71,12 @@ namespace BakuonPrivateServerMod
                 props[KEY_GUILD_NAME]  = gm.myGuildName ?? "";
                 props[KEY_COUNTRY]     = gm.myCountry;
                 props[KEY_PLAYER_NAME] = gm.playerName ?? "";
+                // 自分がフォローしているプレイヤーのリストを公開する。
+                // 他クライアントが「自分のフォロワー」を知る (= 誰が自分をフォローしているか)
+                // ためには、ルーム内の各プレイヤーの followList を走査して自分の userID が
+                // 含まれているか調べる必要がある。
+                List<string> follows = gm.followList ?? new List<string>();
+                props[KEY_FOLLOW_LIST] = string.Join(",", follows.ToArray());
 
                 PhotonNetwork.player.SetCustomProperties(props);
             }
@@ -132,6 +139,82 @@ namespace BakuonPrivateServerMod
                 LogHelper.LogWarning("[MyCardBroadcast] TryReadFor(" + userId + ") failed: " + ex.Message);
             }
             return null;
+        }
+
+        // 指定された playerName と完全一致するプレイヤーを同一ルーム内から検索し、
+        // 該当するすべての UserInformation を返す（同名プレイヤーが複数いれば複数返す）。
+        // FriendScreenManager.OutputSearchResult_PlayerName が playerName で照合するため、
+        // ここで完全一致以外をヒット扱いしない。
+        internal static List<UserInformation> FindByPlayerName(string playerName)
+        {
+            var result = new List<UserInformation>();
+            if (string.IsNullOrEmpty(playerName)) return result;
+            if (PhotonNetwork.playerList == null) return result;
+
+            try
+            {
+                foreach (PhotonPlayer p in PhotonNetwork.playerList)
+                {
+                    if (p == null) continue;
+                    if (p.CustomProperties == null) continue;
+                    if (!p.CustomProperties.ContainsKey(KEY_PLAYER_NAME)) continue;
+
+                    string pubName = AsString(p.CustomProperties, KEY_PLAYER_NAME, "");
+                    if (pubName != playerName) continue;
+
+                    string userId = p.NickName;
+                    if (string.IsNullOrEmpty(userId)) continue;
+
+                    UserInformation ui = TryReadFor(userId);
+                    if (ui != null) result.Add(ui);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[MyCardBroadcast] FindByPlayerName(" + playerName + ") failed: " + ex.Message);
+            }
+            return result;
+        }
+
+        // 同一ルーム内のプレイヤーで、follow リストに myUserId を含む者の userID を集める。
+        // 他人をフォローしているリスト (KEY_FOLLOW_LIST) を逆引きすることで「自分のフォロワー」を求める。
+        // ルームをまたいだフォロワー (今オフラインのフォロワー) は再現できないが、
+        // 同部屋にいる人については正確に集計できる。
+        internal static List<string> FindFollowersFor(string myUserId)
+        {
+            var result = new List<string>();
+            if (string.IsNullOrEmpty(myUserId)) return result;
+            if (PhotonNetwork.playerList == null) return result;
+
+            try
+            {
+                foreach (PhotonPlayer p in PhotonNetwork.playerList)
+                {
+                    if (p == null) continue;
+                    if (p == PhotonNetwork.player) continue; // 自分は除外
+                    if (p.CustomProperties == null) continue;
+
+                    string csv = AsString(p.CustomProperties, KEY_FOLLOW_LIST, "");
+                    if (string.IsNullOrEmpty(csv)) continue;
+
+                    string[] parts = csv.Split(',');
+                    foreach (string fu in parts)
+                    {
+                        if (fu == myUserId)
+                        {
+                            string nick = p.NickName;
+                            if (!string.IsNullOrEmpty(nick) && !result.Contains(nick))
+                                result.Add(nick);
+                            break;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[MyCardBroadcast] FindFollowersFor failed: " + ex.Message);
+            }
+            return result;
         }
 
         private static string AsString(Hashtable props, string key, string fallback)

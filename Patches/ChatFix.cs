@@ -32,12 +32,27 @@ namespace BakuonPrivateServerMod
 
                 if (string.IsNullOrEmpty(roomName)) return;
 
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+
                 // Chat がまだ接続中なら currentRoomChatChannel を先にセット。
                 // OnConnected 時に inRoom == true になっているので購読は OnConnected に任せる。
-                SingletonMonoBehaviour<GameManager>.Instance.currentRoomChatChannel = roomName;
+                gm.currentRoomChatChannel = roomName;
 
                 // Chat がすでに接続済みなら即座に購読する。
                 if (!chatManager.chatClient.CanChat) return;
+
+                // GMMode 切替などで gm.userID が UserName と乖離していたら、
+                // ここ（エリア切替時のシーンロード待ち中）で再接続する。
+                // OnDisconnected → Connect で新しい userID 値で接続し直され、
+                // OnConnected_SubscribeFix が currentRoomChatChannel を購読する。
+                if (!string.IsNullOrEmpty(gm.userID) && chatManager.UserName != gm.userID)
+                {
+                    LogHelper.LogInfo(
+                        $"[ChatFix] userID mismatch on area change: " +
+                        $"UserName='{chatManager.UserName}' vs gm.userID='{gm.userID}' → reconnecting Photon Chat");
+                    try { chatManager.chatClient.Disconnect(); } catch { }
+                    return;
+                }
 
                 if (!chatManager.chatClient.CanChatInChannel(roomName))
                 {
