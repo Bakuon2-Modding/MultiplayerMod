@@ -1,7 +1,7 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using ExitGames.Client.Photon;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     internal static class AnonymousMode
     {

@@ -1,8 +1,8 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // MatchingRoomController: ルーム情報定期ブロードキャスト修正

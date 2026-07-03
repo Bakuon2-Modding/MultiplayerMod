@@ -1,8 +1,8 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using System;
 using BakuonOfflinePatch;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // PUNController.StartConnectToMasterServer
@@ -27,12 +27,14 @@ namespace BakuonPrivateServerMod
 
             try
             {
-                string appId = PrivateServerPlugin.ConfigAppId.Value;
-                if (string.IsNullOrEmpty(appId))
+                var profile = ServerProfileStore.Selected;
+                if (profile == null || string.IsNullOrEmpty(profile.AppId))
                 {
-                    LogHelper.LogError("[ConnectionPatch] App ID が設定されていません。タイトル画面で App ID を入力してください。");
+                    LogHelper.LogError("[ConnectionPatch] サーバープロファイルが未選択または App ID が空です。タイトル画面でプロファイルを選択してください。");
                     return false;
                 }
+
+                string appId = profile.AppId;
 
                 // CCUチェック不要
                 SingletonMonoBehaviour<GameManager>.Instance.isCheckedOverCCU = true;
@@ -40,7 +42,7 @@ namespace BakuonPrivateServerMod
                 PhotonNetwork.offlineMode = false;
 
                 // Chat App ID を設定（PhotonChatManager.Connect で使用される）
-                string chatAppId = PrivateServerPlugin.ConfigChatAppId.Value;
+                string chatAppId = profile.ChatAppId;
                 if (!string.IsNullOrEmpty(chatAppId))
                 {
                     PhotonNetwork.PhotonServerSettings.ChatAppID = chatAppId;
@@ -52,6 +54,7 @@ namespace BakuonPrivateServerMod
                 }
 
                 // 固定リージョンで接続（BestRegionだと場所によって異なるリージョンに振られる）
+                // Region はサーバープロファイルには含めず、グローバル config (ConfigRegion) を全プロファイル共通で使う。
                 string regionStr = PrivateServerPlugin.ConfigRegion.Value;
                 if (string.IsNullOrEmpty(regionStr)) regionStr = "jp";
 

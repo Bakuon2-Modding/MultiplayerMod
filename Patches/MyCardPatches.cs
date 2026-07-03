@@ -1,11 +1,11 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
 using BakuonOfflinePatch;
 using HarmonyLib;
 using UnityEngine;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // MyCard 模擬パッチ群（PrivateServer モード）
@@ -144,20 +144,30 @@ namespace BakuonPrivateServerMod
                     UserInformation fresh = MyCardBroadcast.TryReadFor(userId);
                     if (fresh == null)
                     {
-                        // 既にキャッシュ済みならそれを温存。未キャッシュならスタブ。
-                        bool exists = false;
-                        foreach (var u in gm.userInformationList)
+                        // Photon で取れない (オフライン/別ルーム) → 疑似DBの最終既知カードを試す。
+                        UserInformation cached = KnownPlayersStore.TryGet(userId);
+                        if (cached != null)
                         {
-                            if (u.userID == userId) { exists = true; break; }
+                            fresh = cached;
                         }
-                        if (!exists)
+                        else
                         {
-                            gm.userInformationList.Add(MyCardLocal.CreateStubUserInformation(userId));
+                            // 既に userInformationList にあればそれを温存。無ければスタブ。
+                            bool exists = false;
+                            foreach (var u in gm.userInformationList)
+                            {
+                                if (u.userID == userId) { exists = true; break; }
+                            }
+                            if (!exists)
+                            {
+                                gm.userInformationList.Add(MyCardLocal.CreateStubUserInformation(userId));
+                            }
                         }
                     }
-                    else
+
+                    if (fresh != null)
                     {
-                        // Photon から最新を取れたので置き換える
+                        // Photon の最新 or 疑似DBの既知カードで置き換える
                         bool replaced = false;
                         for (int i = 0; i < gm.userInformationList.Count; i++)
                         {
@@ -225,6 +235,13 @@ namespace BakuonPrivateServerMod
                     card.tapEmotionID = string.IsNullOrEmpty(_enumEmotionID) ? "0" : _enumEmotionID;
                     SocialStore.SaveCurrent();
                     MyCardBroadcast.PublishSelf(gm);
+                    LogHelper.LogInfo("[MyCard/Online] 永続化: sub='" + card.subPlayerName
+                        + "', tap='" + card.tapWord + "'");
+                }
+                else
+                {
+                    LogHelper.LogWarning("[MyCard/Online] 永続化スキップ: _userID('" + _userID
+                        + "') != gm.userID('" + gm.userID + "')。マイカードが保存されません。");
                 }
 
                 gm.ShowSystemMessage("マイカードを更新しました");
@@ -378,7 +395,15 @@ namespace BakuonPrivateServerMod
                 {
                     if (string.IsNullOrEmpty(queryName)) continue;
 
+                    // 同一ルームの生データを優先しつつ、疑似DBの既知プレイヤーも併合 (userID 重複排除)。
                     var matches = MyCardBroadcast.FindByPlayerName(queryName);
+                    var seen = new HashSet<string>();
+                    foreach (var live in matches) seen.Add(live.userID);
+                    foreach (var cachedHit in KnownPlayersStore.FindByPlayerName(queryName))
+                    {
+                        if (seen.Add(cachedHit.userID)) matches.Add(cachedHit);
+                    }
+
                     foreach (var m in matches)
                     {
                         bool replaced = false;
@@ -446,16 +471,49 @@ namespace BakuonPrivateServerMod
 
 
     // ==========================================
-    // GetUserInformation_MyCardBoard_Random: 不要（スキップ）
+    // GetUserInformation_MyCardBoard_Random: 疑似DB(KnownPlayersStore)から
+    // 過去に出会ったプレイヤーのカードをランダムに掲示板へ流し込む。
+    // (元コードは Good>0 を 200 件取得してシャッフルするが、num<100 で即 break する
+    //  ため実質何も追加しないバグがあった。ここではキャッシュから最大 30 件出す。)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "GetUserInformation_MyCardBoard_Random")]
     public static class NCMBManager_GetUserInformation_MyCardBoard_Random_Online_Patch
     {
+        private const int MaxBoardCards = 30;
+
         static bool Prefix(NCMBManager __instance)
         {
             if (!OnlineMode.IsActive) return true;
-            MyCardLocal.SetIsBusyFalse(__instance);
-            return false;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                var ctrl = SingletonMonoBehaviour<MyCardScreenController>.Instance;
+                if (ctrl != null)
+                {
+                    // まず現在ルームのプレイヤーを取り込んでからランダム抽出。
+                    KnownPlayersStore.SweepRoom();
+
+                    string selfId = gm != null ? gm.userID : null;
+                    var picks = KnownPlayersStore.GetRandom(MaxBoardCards, selfId);
+                    foreach (var ui in picks) ctrl.userInformationList.Add(ui);
+
+                    if (ctrl.userInformationList.Count > 0)
+                    {
+                        ctrl.RenewMyCardBoard();
+                    }
+                    else
+                    {
+                        LogHelper.LogInfo("[MyCardBoard_Random/Online] 既知プレイヤー0件 (掲示板は空)");
+                    }
+                }
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[GetUserInformation_MyCardBoard_Random/Online] " + ex);
+                return true;
+            }
         }
     }
 

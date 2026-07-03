@@ -1,4 +1,4 @@
-using BepInEx;
+﻿using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
@@ -6,7 +6,7 @@ using System;
 using UnityEngine;
 using BakuonOfflinePatch;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     [BepInPlugin(PluginInfo.PLUGIN_GUID, PluginInfo.PLUGIN_NAME, PluginInfo.PLUGIN_VERSION)]
     [BepInDependency("com.bakuon.offlinepatch")]
@@ -15,13 +15,7 @@ namespace BakuonPrivateServerMod
         internal static new ManualLogSource Logger;
         private Harmony harmony;
 
-        // Photon Cloud の App ID（自動保存）
-        internal static ConfigEntry<string> ConfigAppId;
-
-        // Photon Chat の App ID（自動保存）
-        internal static ConfigEntry<string> ConfigChatAppId;
-
-        // 接続リージョン（固定）
+        // 接続リージョン (UI 非公開のグローバル設定)。全プロファイル共通で接続時に使用される。
         internal static ConfigEntry<string> ConfigRegion;
 
         // Photon Chat 用のプレイヤー固有 ID（初回起動時に自動生成・永続化）
@@ -35,23 +29,13 @@ namespace BakuonPrivateServerMod
         {
             Logger = base.Logger;
 
-            ConfigAppId = Config.Bind(
-                "Server",
-                "AppId",
-                "",
-                "Photon Cloud の App ID (PUN)。photonengine.com で取得したものを設定する。");
-
-            ConfigChatAppId = Config.Bind(
-                "Server",
-                "ChatAppId",
-                "",
-                "Photon Chat の App ID。photonengine.com の Chat アプリから取得したものを設定する。");
-
             ConfigRegion = Config.Bind(
                 "Server",
                 "Region",
                 "jp",
                 "接続する Photon Cloud リージョン。全員同じ値にする必要がある。例: jp, asia, eu, us");
+
+            ServerProfileStore.Initialize();
 
             ConfigUniquePlayerId = Config.Bind(
                 "Server",
@@ -81,8 +65,15 @@ namespace BakuonPrivateServerMod
             harmony = new Harmony(PluginInfo.PLUGIN_GUID);
             harmony.PatchAll();
 
+            // 疑似DBレジストリ同期の Photon イベント受信を登録。
+            RegistrySync.Register();
+            GuildSync.Register();
+            HomeSync.Register();
+            // アプリ終了時に保留中の既知プレイヤーキャッシュを確実に書き出す。
+            Application.quitting += KnownPlayersStore.ForceFlush;
+
             // タイトル画面に接続UIを表示するGameObjectを生成
-            var go = new GameObject("BakuonPrivateServerMod_UI");
+            var go = new GameObject("PrivateServerMod_UI");
             DontDestroyOnLoad(go);
             go.AddComponent<ConnectWindow>();
 
@@ -98,7 +89,7 @@ namespace BakuonPrivateServerMod
     public static class PluginInfo
     {
         public const string PLUGIN_GUID = "com.bakuon.privateserver";
-        public const string PLUGIN_NAME = "BakuonPrivateServerMod";
+        public const string PLUGIN_NAME = "PrivateServerMod";
         public const string PLUGIN_VERSION = "0.1.0";
     }
 

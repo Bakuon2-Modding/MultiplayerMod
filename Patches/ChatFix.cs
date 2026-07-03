@@ -1,8 +1,8 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using System;
 using BakuonOfflinePatch;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // チャットチャンネル購読のタイミング修正

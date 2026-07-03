@@ -1,0 +1,148 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using BakuonOfflinePatch;
+using UnityEngine;
+
+namespace PrivateServerMod
+{
+    // 共有ギルドDB(GuildStore)をクライアント間で同期する (RaiseEvent ベース、PhotonView 不要)。
+    //
+    //  ・入室時: 新規参加者が master にギルドレジストリを要求し、master が全レコードを返す
+    //            (RegistrySync と同じ master 集約方式。O(N²) gossip 回避)。
+    //  ・変更時: 作成/加入/脱退/追放/編集/削除のたびに、変更されたレコード 1 件を全員へ配信。
+    //            受信側は lastModifiedTicks で新しい方を採用し、GuildStore と GameManager に反映。
+    //
+    // ギルド数は少ないので単一レコードは文字列のまま送信し、レジストリは 40 件ずつチャンク化する
+    // (GZip 不要)。GuildRecord の JSON は単一行 (JsonUtility は改行を出さない) なので '\n' 区切り可。
+    internal static class GuildSync
+    {
+        // RegistrySync が 199/198 を使用。ギルドは 197/196/195 を使う (いずれもユーザー範囲・未使用)。
+        private const byte EV_GUILD_UPSERT  = 197; // any → others : 単一レコード配信
+        private const byte EV_GUILD_REQUEST = 196; // joiner → master : レジストリ要求
+        private const byte EV_GUILD_CHUNK   = 195; // master → 要求元 : レジストリ断片
+
+        private const int RecordsPerChunk = 40;
+        private const float RequestThrottleSec = 30f;
+
+        private static bool registered = false;
+        private static float lastRequestTime = -999f;
+        private static int lastSyncMasterActor = -1;
+
+        internal static void Register()
+        {
+            if (registered) return;
+            PhotonNetwork.OnEventCall += OnEvent;
+            registered = true;
+            LogHelper.LogInfo("[GuildSync] OnEventCall registered");
+        }
+
+        internal static void ResetSession()
+        {
+            lastSyncMasterActor = -1;
+            lastRequestTime = -999f;
+        }
+
+        internal static void RequestOnJoin()
+        {
+            try
+            {
+                if (!OnlineMode.IsActive) return;
+                if (!PhotonNetwork.inRoom) return;
+                if (PhotonNetwork.isMasterClient) return;
+
+                PhotonPlayer master = PhotonNetwork.masterClient;
+                if (master == null) return;
+
+                float now = Time.realtimeSinceStartup;
+                if (master.ID == lastSyncMasterActor && now - lastRequestTime < RequestThrottleSec)
+                    return;
+
+                lastRequestTime = now;
+                lastSyncMasterActor = master.ID;
+
+                var opts = new RaiseEventOptions { TargetActors = new int[] { master.ID } };
+                PhotonNetwork.RaiseEvent(EV_GUILD_REQUEST, null, true, opts);
+                LogHelper.LogInfo("[GuildSync] requested guild registry from master actor=" + master.ID);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[GuildSync] RequestOnJoin failed: " + ex.Message);
+            }
+        }
+
+        // ローカルで変更されたギルドレコードを他クライアントへ配信 (自分は適用済みなので Others)。
+        internal static void BroadcastUpsert(GuildRecord rec)
+        {
+            try
+            {
+                if (rec == null) return;
+                if (!OnlineMode.IsActive || !PhotonNetwork.inRoom) return;
+                string json = JsonUtility.ToJson(rec);
+                PhotonNetwork.RaiseEvent(EV_GUILD_UPSERT, json, true, RaiseEventOptions.Default);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[GuildSync] BroadcastUpsert failed: " + ex.Message);
+            }
+        }
+
+        private static void OnEvent(byte code, object content, int senderId)
+        {
+            if (!OnlineMode.IsActive) return;
+            try
+            {
+                if (code == EV_GUILD_UPSERT) HandleUpsert(content);
+                else if (code == EV_GUILD_REQUEST) HandleRequest(senderId);
+                else if (code == EV_GUILD_CHUNK) HandleChunk(content);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[GuildSync] OnEvent(" + code + ") failed: " + ex.Message);
+            }
+        }
+
+        private static void HandleRequest(int requesterActor)
+        {
+            if (!PhotonNetwork.isMasterClient || requesterActor <= 0) return;
+            // master のヒッチを避けるためチャンクごとにフレーム分散する。
+            CoroutineRunner.Instance.StartCoroutine(SendGuildRegistryCoroutine(requesterActor));
+        }
+
+        private static IEnumerator SendGuildRegistryCoroutine(int requesterActor)
+        {
+            List<string> entries = GuildStore.ExportAll();
+            if (entries.Count == 0) yield break;
+
+            var opts = new RaiseEventOptions { TargetActors = new int[] { requesterActor } };
+            for (int i = 0; i < entries.Count; i += RecordsPerChunk)
+            {
+                int count = Math.Min(RecordsPerChunk, entries.Count - i);
+                var slice = entries.GetRange(i, count);
+                PhotonNetwork.RaiseEvent(EV_GUILD_CHUNK, string.Join("\n", slice.ToArray()), true, opts);
+
+                yield return null;
+                while (!HitchMonitor.IsFrameLight(Time.unscaledDeltaTime)) yield return null;
+            }
+            LogHelper.LogInfo("[GuildSync] sent " + entries.Count + " guild records to actor=" + requesterActor);
+        }
+
+        private static void HandleChunk(object content)
+        {
+            string joined = content as string;
+            if (string.IsNullOrEmpty(joined)) return;
+            var changed = GuildStore.ImportEntries(joined.Split('\n'));
+            foreach (var rec in changed) GuildLocal.ApplyRecordToGM(rec);
+            if (changed.Count > 0)
+                LogHelper.LogInfo("[GuildSync] ギルド同期: " + changed.Count + " 件取り込み");
+        }
+
+        private static void HandleUpsert(object content)
+        {
+            string json = content as string;
+            if (string.IsNullOrEmpty(json)) return;
+            var rec = GuildStore.MergeJson(json);
+            if (rec != null) GuildLocal.ApplyRecordToGM(rec);
+        }
+    }
+}

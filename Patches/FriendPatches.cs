@@ -1,10 +1,10 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
 using BakuonOfflinePatch;
 using HarmonyLib;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // Friend / Block 永続化（PrivateServer モード）
@@ -73,6 +73,14 @@ namespace BakuonPrivateServerMod
 
                 // 自分の MyCard を Photon に公開（他クライアントがタップで読めるように）
                 MyCardBroadcast.PublishSelf(gm);
+
+                // 既にルームにいるプレイヤーのカードを疑似DBへ取り込む (パッシブ蓄積)。
+                KnownPlayersStore.SweepRoom();
+
+                // master が蓄積したレジストリ全体を要求し、直接会っていない相手も取り込む。
+                RegistrySync.RequestOnJoin();
+                // 共有ギルドレジストリも master から同期する。
+                GuildSync.RequestOnJoin();
             }
             catch (Exception ex)
             {
@@ -92,6 +100,10 @@ namespace BakuonPrivateServerMod
         static void Postfix()
         {
             FriendSync.LoadedThisSession = false;
+            RegistrySync.ResetSession();
+            GuildSync.ResetSession();
+            // 切断時に保留中の既知プレイヤーキャッシュを確実に書き出す。
+            KnownPlayersStore.ForceFlush();
         }
     }
 
@@ -184,6 +196,7 @@ namespace BakuonPrivateServerMod
                 gm.blockList.Remove(_userID);
                 gm.blockList.Add(_userID);
                 FriendSync.SaveToStore(gm);
+                MyCardBroadcast.PublishSelf(gm); // blockList を Photon にも反映 (blocker 逆引き用)
             }
             catch (Exception ex)
             {
@@ -211,6 +224,7 @@ namespace BakuonPrivateServerMod
 
                 gm.blockList.Remove(_userID);
                 FriendSync.SaveToStore(gm);
+                MyCardBroadcast.PublishSelf(gm); // blockList を Photon にも反映 (blocker 逆引き用)
             }
             catch (Exception ex)
             {
@@ -242,7 +256,15 @@ namespace BakuonPrivateServerMod
                 if (gm != null && _skip == 0)
                 {
                     gm.followerList.Clear();
+
+                    // 同一ルームの生データ + 疑似DBに蓄積した既知フォロワーを併合。
+                    // これにより過去に観測したフォロワーがオフラインでも表示される。
                     var followers = MyCardBroadcast.FindFollowersFor(gm.userID);
+                    foreach (var uid in KnownPlayersStore.FindFollowersFor(gm.userID))
+                    {
+                        if (!followers.Contains(uid)) followers.Add(uid);
+                    }
+
                     foreach (var uid in followers)
                     {
                         if (!gm.followerList.Contains(uid))
@@ -261,6 +283,53 @@ namespace BakuonPrivateServerMod
             catch (Exception ex)
             {
                 LogHelper.LogError("[GetFollowerList/Online] " + ex);
+            }
+            return false;
+        }
+    }
+
+
+    // ==========================================
+    // GetBlockerList: 同一ルーム内のプレイヤーから「自分をブロックしている人」を集計
+    //
+    // GetFollowerList のブロック版。各クライアントは PublishSelf 時に自身の blockList を
+    // CustomProperties に乗せているので、それを逆引きして自分の userID を含む blockList を
+    // 持つプレイヤーが blocker。さらに疑似DB(KnownPlayersStore)の蓄積分も併合する。
+    // 元コードはページングなしで gm.blockerList を直接埋めるため、ここも一括で埋める。
+    // ==========================================
+    [HarmonyPatch(typeof(NCMBManager), "GetBlockerList")]
+    public static class NCMBManager_GetBlockerList_Online_Patch
+    {
+        static bool Prefix(NCMBManager __instance)
+        {
+            if (!OnlineMode.IsActive) return true;
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                if (gm != null)
+                {
+                    gm.blockerList.Clear();
+
+                    // 同一ルームの生データ + 疑似DBに蓄積した既知ブロッカーを併合。
+                    var blockers = MyCardBroadcast.FindBlockersFor(gm.userID);
+                    foreach (var uid in KnownPlayersStore.FindBlockersFor(gm.userID))
+                    {
+                        if (!blockers.Contains(uid)) blockers.Add(uid);
+                    }
+
+                    foreach (var uid in blockers)
+                    {
+                        if (!gm.blockerList.Contains(uid))
+                            gm.blockerList.Add(uid);
+                    }
+                }
+
+                MyCardLocal.RunFinishedDelegate(__instance, true);
+                MyCardLocal.SetIsBusyFalse(__instance);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[GetBlockerList/Online] " + ex);
             }
             return false;
         }

@@ -1,13 +1,17 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using BakuonOfflinePatch;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     /// <summary>
     /// タイトル画面に「マルチプレイ接続」UIを表示する。
     /// DontDestroyOnLoad のGameObjectにアタッチされ、タイトルシーン中のみ表示。
+    ///
+    /// レイアウト:
+    ///   - リストモード: 保存済みプロファイル一覧 + 各行 [接続][編集][×]、+追加ボタン、状態行、[切断][閉じる]
+    ///   - 編集モード:   Name / AppId / ChatAppId / Region のテキストフィールド + [保存][キャンセル]
     /// </summary>
     public class ConnectWindow : MonoBehaviour
     {
@@ -15,12 +19,21 @@ namespace BakuonPrivateServerMod
 
         private bool showDialog = false;
         private bool onTitleScene = false;
-        private string inputAppId = "";
-        private string inputChatAppId = "";
+
+        // 編集モード関連
+        private enum Mode { List, Edit }
+        private Mode mode = Mode.List;
+        private string editingId = null; // null = 新規追加
+        private string editName = "";
+        private string editAppId = "";
+        private string editChatAppId = "";
+
+        // スクロール位置
+        private Vector2 listScroll = Vector2.zero;
 
         // GUILayout.Window 用
         private const int WindowId = 98764;
-        private Rect dialogRect = new Rect(0, 0, 520, 280);
+        private Rect dialogRect = new Rect(0, 0, 720, 440);
         private bool dialogRectInitialized = false;
 
         private void Awake()
@@ -56,14 +69,12 @@ namespace BakuonPrivateServerMod
             float vw = Screen.width / scale;
             float vh = Screen.height / scale;
 
-            // メインボタン＆接続済みラベルはデフォルトの半透明スタイルのまま
             if (!showDialog)
             {
                 DrawMainButton(vw, vh);
                 return;
             }
 
-            // ダイアログ表示時のみ、白背景タイトル画面でも読めるよう濃い背景を適用
             var prevBg = GUI.backgroundColor;
             var prevContent = GUI.contentColor;
             var prevGuiColor = GUI.color;
@@ -82,7 +93,10 @@ namespace BakuonPrivateServerMod
             GUI.DrawTexture(dialogRect, Texture2D.whiteTexture);
             GUI.color = prevGuiColor;
 
-            dialogRect = GUILayout.Window(WindowId, dialogRect, DrawDialogWindow, "マルチプレイ接続 (Photon Cloud)");
+            string title = mode == Mode.List
+                ? "マルチプレイ接続 (Photon Cloud)"
+                : (editingId == null ? "サーバー追加" : "サーバー編集");
+            dialogRect = GUILayout.Window(WindowId, dialogRect, DrawDialogWindow, title);
 
             GUI.backgroundColor = prevBg;
             GUI.contentColor = prevContent;
@@ -93,91 +107,238 @@ namespace BakuonPrivateServerMod
         {
             const float btnW = 210f;
             const float btnH = 40f;
-            const float statusW = 210f;
+            const float statusW = 260f;
             const float statusH = 28f;
             float btnX = (vw - btnW) / 2f;
 
             if (OnlineMode.IsActive)
             {
+                var sel = ServerProfileStore.Selected;
+                string label = sel != null
+                    ? "マルチプレイ: 接続中 (" + sel.Name + ")"
+                    : "マルチプレイ: 接続中";
                 float statusX = (vw - statusW) / 2f;
                 GUI.Box(new Rect(statusX, vh - 96, statusW, statusH), "");
-                GUI.Label(new Rect(statusX + 5, vh - 93, statusW - 10, 22), "マルチプレイ: 接続済み");
+                GUI.Label(new Rect(statusX + 5, vh - 93, statusW - 10, 22), label);
             }
 
             if (GUI.Button(new Rect(btnX, vh - 60, btnW, btnH), "マルチプレイ接続"))
             {
-                inputAppId = PrivateServerPlugin.ConfigAppId.Value;
-                inputChatAppId = PrivateServerPlugin.ConfigChatAppId.Value;
-                dialogRectInitialized = false; // 再センタリング
+                mode = Mode.List;
+                dialogRectInitialized = false;
                 showDialog = true;
             }
         }
 
         private void DrawDialogWindow(int id)
         {
+            if (mode == Mode.List) DrawListMode();
+            else DrawEditMode();
+
+            GUI.DragWindow(new Rect(0, 0, dialogRect.width, 20));
+        }
+
+        // ---------- リストモード ----------
+        private void DrawListMode()
+        {
             GUILayout.Space(6);
+            GUILayout.Label("保存済みサーバープロファイル:");
+            GUILayout.Space(2);
 
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("App ID (PUN):", GUILayout.Width(110));
-            inputAppId = GUILayout.TextField(inputAppId, GUILayout.ExpandWidth(true));
-            GUILayout.EndHorizontal();
+            var profiles = ServerProfileStore.Profiles;
+            string selectedId = ServerProfileStore.SelectedId;
 
+            listScroll = GUILayout.BeginScrollView(listScroll, GUILayout.Height(240));
+            {
+                for (int i = 0; i < profiles.Count; i++)
+                {
+                    var p = profiles[i];
+                    bool isSelected = p.Id == selectedId;
+                    bool isOnline = isSelected && OnlineMode.IsActive;
+
+                    GUILayout.BeginHorizontal(GUI.skin.box);
+
+                    string marker = isOnline ? "● " : (isSelected ? "★ " : "  ");
+                    GUILayout.Label(marker, GUILayout.Width(22));
+                    GUILayout.Label(p.Name, GUILayout.ExpandWidth(true));
+
+                    // 不備警告 (正常時は何も表示しない)
+                    string warning = null;
+                    if (string.IsNullOrEmpty(p.AppId)) warning = "⚠ AppId未設定";
+                    else if (string.IsNullOrEmpty(p.ChatAppId)) warning = "⚠ チャット未設定";
+                    if (warning != null)
+                    {
+                        var prevC = GUI.contentColor;
+                        GUI.contentColor = new Color(1f, 0.7f, 0.3f);
+                        GUILayout.Label(warning, GUILayout.Width(130));
+                        GUI.contentColor = prevC;
+                    }
+
+                    // 操作ボタン群 (削除は編集ダイアログ内に配置)
+                    GUI.enabled = !isOnline;
+                    if (GUILayout.Button("接続", GUILayout.Width(54)))
+                    {
+                        ConnectProfile(p.Id);
+                    }
+                    GUI.enabled = true;
+                    if (GUILayout.Button("編集", GUILayout.Width(54)))
+                    {
+                        BeginEdit(p);
+                    }
+
+                    GUILayout.EndHorizontal();
+                }
+            }
+            GUILayout.EndScrollView();
+
+            GUILayout.Space(4);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("App ID (Chat):", GUILayout.Width(110));
-            inputChatAppId = GUILayout.TextField(inputChatAppId, GUILayout.ExpandWidth(true));
+            if (GUILayout.Button("+ 新規追加", GUILayout.Width(160), GUILayout.Height(26)))
+            {
+                BeginEditNew();
+            }
+            GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4);
-
             if (OnlineMode.IsActive)
             {
-                GUILayout.Label("状態: 接続済み");
+                var sel = ServerProfileStore.Selected;
+                GUILayout.Label("状態: 接続中" + (sel != null ? " (" + sel.Name + ")" : ""));
+            }
+            else
+            {
+                GUILayout.Label("状態: 未接続");
             }
 
             GUILayout.FlexibleSpace();
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("接続する", GUILayout.Height(30)))
+            if (OnlineMode.IsActive)
             {
-                Connect(inputAppId, inputChatAppId);
+                if (GUILayout.Button("切断", GUILayout.Height(30), GUILayout.Width(120)))
+                {
+                    Disconnect();
+                }
             }
-            if (OnlineMode.IsActive && GUILayout.Button("切断", GUILayout.Height(30), GUILayout.Width(80)))
-            {
-                Disconnect();
-            }
-            if (GUILayout.Button("キャンセル", GUILayout.Height(30), GUILayout.Width(120)))
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("閉じる", GUILayout.Height(30), GUILayout.Width(120)))
             {
                 showDialog = false;
             }
             GUILayout.EndHorizontal();
-
-            GUI.DragWindow(new Rect(0, 0, dialogRect.width, 20));
         }
 
-        private void Connect(string appId, string chatAppId)
+        // ---------- 編集モード ----------
+        private void BeginEditNew()
         {
-            appId = appId.Trim();
+            mode = Mode.Edit;
+            editingId = null;
+            editName = "";
+            editAppId = "";
+            editChatAppId = "";
+        }
+
+        private void BeginEdit(ServerProfile p)
+        {
+            mode = Mode.Edit;
+            editingId = p.Id;
+            editName = p.Name;
+            editAppId = p.AppId;
+            editChatAppId = p.ChatAppId;
+        }
+
+        private void DrawEditMode()
+        {
+            GUILayout.Space(6);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("名前:", GUILayout.Width(110));
+            editName = GUILayout.TextField(editName, GUILayout.ExpandWidth(true));
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("App ID (PUN):", GUILayout.Width(110));
+            editAppId = GUILayout.TextField(editAppId, GUILayout.ExpandWidth(true));
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("App ID (Chat):", GUILayout.Width(110));
+            editChatAppId = GUILayout.TextField(editChatAppId, GUILayout.ExpandWidth(true));
+            GUILayout.EndHorizontal();
+
+            GUILayout.FlexibleSpace();
+
+            GUILayout.BeginHorizontal();
+            // 削除ボタンは既存編集時のみ。主要操作と離して左端に配置 (誤クリック防止)。
+            if (editingId != null)
+            {
+                var prevBg = GUI.backgroundColor;
+                GUI.backgroundColor = new Color(0.5f, 0.15f, 0.15f, 1f);
+                if (GUILayout.Button("このサーバーを削除", GUILayout.Height(30), GUILayout.Width(160)))
+                {
+                    ServerProfileStore.Remove(editingId);
+                    mode = Mode.List;
+                    GUI.backgroundColor = prevBg;
+                    GUILayout.EndHorizontal();
+                    return;
+                }
+                GUI.backgroundColor = prevBg;
+            }
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("保存", GUILayout.Height(30), GUILayout.Width(120)))
+            {
+                SaveEdit();
+            }
+            if (GUILayout.Button("キャンセル", GUILayout.Height(30), GUILayout.Width(120)))
+            {
+                mode = Mode.List;
+            }
+            GUILayout.EndHorizontal();
+        }
+
+        private void SaveEdit()
+        {
+            string name = (editName ?? "").Trim();
+            string appId = (editAppId ?? "").Trim();
+            string chatAppId = (editChatAppId ?? "").Trim();
+
             if (string.IsNullOrEmpty(appId))
             {
                 LogHelper.LogWarning("[ConnectWindow] App ID が空です");
                 return;
             }
+            if (string.IsNullOrEmpty(name)) name = "サーバー";
 
-            PrivateServerPlugin.ConfigAppId.Value = appId;
-
-            chatAppId = chatAppId.Trim();
-            if (!string.IsNullOrEmpty(chatAppId))
+            if (editingId == null)
             {
-                PrivateServerPlugin.ConfigChatAppId.Value = chatAppId;
+                var p = ServerProfileStore.Add(name, appId, chatAppId);
+                LogHelper.LogInfo("[ConnectWindow] サーバー追加: " + p.Name);
             }
+            else
+            {
+                ServerProfileStore.Update(editingId, name, appId, chatAppId);
+                LogHelper.LogInfo("[ConnectWindow] サーバー更新: " + name);
+            }
+            mode = Mode.List;
+        }
 
-            // リージョンは jp 固定（設定ファイルの値はそのまま使う）
+        // ---------- 接続/切断 ----------
+        private void ConnectProfile(string profileId)
+        {
+            ServerProfileStore.SetSelected(profileId);
+            var profile = ServerProfileStore.Selected;
+            if (profile == null || string.IsNullOrEmpty(profile.AppId))
+            {
+                LogHelper.LogWarning("[ConnectWindow] 接続対象プロファイルが不正です");
+                return;
+            }
 
             var gm = SingletonMonoBehaviour<GameManager>.Instance;
             if (gm != null)
             {
                 gm.userID = PrivateServerPlugin.ConfigUniquePlayerId.Value;
-                LogHelper.LogInfo($"[ConnectWindow] userID を固有 ID に設定: {gm.userID}");
+                LogHelper.LogInfo("[ConnectWindow] userID を固有 ID に設定: " + gm.userID);
             }
 
             // 匿名モードは UI 非公開のため常に無効化（AnonymousMode 側のコードは残置）
@@ -186,8 +347,8 @@ namespace BakuonPrivateServerMod
             OnlineMode.IsActive = true;
             showDialog = false;
 
-            LogHelper.LogInfo(string.Format("[ConnectWindow] マルチプレイモード有効: AppId={0}...",
-                appId.Substring(0, System.Math.Min(8, appId.Length))));
+            string trimmed = profile.AppId.Substring(0, System.Math.Min(8, profile.AppId.Length));
+            LogHelper.LogInfo("[ConnectWindow] マルチプレイモード有効: " + profile.Name + " (AppId=" + trimmed + "...)");
         }
 
         private void Disconnect()
@@ -198,9 +359,9 @@ namespace BakuonPrivateServerMod
             AnonymousMode.Deactivate();
 
             OnlineMode.IsActive = false;
-            showDialog = false;
             LogHelper.LogInfo("[ConnectWindow] マルチプレイモード無効");
         }
+
     }
 
     // SceneManager.activeSceneChanged は初回ロード時に発火しないケースがある。

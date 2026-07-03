@@ -1,7 +1,7 @@
-# 幕オン2 プライベートサーバー接続MOD
+﻿# 幕オン2 プライベートサーバー接続MOD
 
-幕オン2を Photon Cloud プライベートサーバー経由でマルチプレイできるようにするパッチです。<br>
-タイトル画面から Photon App ID を入力するだけで、複数人での同時プレイが可能になります。
+幕オン2を、自分で用意した **Photon Cloud アプリ**を使ってマルチプレイできるようにするパッチです。<br>
+タイトル画面で Photon の App ID (PUN / Chat) を「サーバー」として登録し、同じ App ID・同じリージョンを使う仲間同士で同時プレイができるようになります。<br>
 
 ---
 
@@ -21,14 +21,14 @@
 
 ## インストール
 
-[Releases](../../releases) から最新の `BakuonPrivateServerMod.zip` をダウンロードして解凍し、`BakuonPrivateServerMod.dll` をゲームフォルダの `BepInEx/plugins/` に配置してください。
+[Releases](../../releases) から最新の `PrivateServerMod.zip` をダウンロードして解凍し、`PrivateServerMod.dll` をゲームフォルダの `BepInEx/plugins/` に配置してください。
 
 ```
 bakuon2/
   BepInEx/
     plugins/
       BakuonOfflinePatch.dll       ← 依存MOD（別途導入）
-      BakuonPrivateServerMod.dll   ← ここに置く
+      PrivateServerMod.dll   ← ここに置く
 ```
 
 ---
@@ -44,68 +44,20 @@ bakuon2/
 
 ## 使い方
 
+### サーバーを登録する（初回のみ）
+
 1. ゲームを起動してタイトル画面を表示する
-2. 画面右下の **「マルチプレイ接続」** ボタンをクリックする
-3. App ID (PUN)・App ID (Chat)・リージョンを入力して **「接続する」** をクリックする
-4. 「接続済み」と表示されたら、そのままゲームを開始する
+2. 画面下部中央の **「マルチプレイ接続」** ボタンをクリックする
+3. **「+ 新規追加」** をクリックし、名前・App ID (PUN)・App ID (Chat) を入力して **「保存」** する
+   - 登録した内容は保存され、複数のサーバーを一覧で切り替えられます
 
-> 参加者全員が**同じ App ID・同じリージョン**を入力する必要があります。
+### 接続
 
----
+4. 一覧から接続したいサーバーの **「接続」** ボタンをクリックする
+5. 状態が **「接続中」** になったら、そのままゲームを開始する
+   - 切断するときは同じ画面の **「切断」** ボタンを押す
 
-## 主な機能
+> **リージョンは UI から設定できません。** 既定は `jp` です。変更する場合は設定ファイル
+> `BepInEx/config/com.bakuon.privateserver.cfg` の `Region` を編集してください（全プロファイル共通）。
 
-- **マルチプレイ接続** — Photon Cloud 経由で複数人での同時プレイができます
-- **フィールド共存** — シティ・MMOフィールドに複数人で入室できます
-- **チャット** — Photon Chat によるルームチャット・ショートカットメッセージが使えます
-- **ダンジョン募集** — マッチングルームへの招待・合流ができます
-- **マスタークライアント切替** — ホストが退出しても他のプレイヤーが残留します
-
-## 制限事項
-
-- 相手プレイヤーのマイカードは相手の実データを取得できません（NCMBサーバー不要のため）
-- フォロワーリストはローカル保存のみです
-- オフライン版のセーブデータを使用します（オンライン版とは別）
-
----
-
-## ビルド（MOD開発者向け・通常は不要）
-
-ビルドにはゲームの DLL ファイルが必要です。本リポジトリをゲームフォルダ内の `BakuonPrivateServerMod/` として配置してください。
-
-```
-bakuon2/
-  OfflinePatch/            ← BakuonOfflinePatch（依存MOD）
-  BakuonPrivateServerMod/  ← このリポジトリをここにクローン
-  bakuon2_Data/
-  BepInEx/
-  ...
-```
-
-```bash
-cd BakuonPrivateServerMod
-dotnet build
-```
-
-ビルドに成功すると `BepInEx/plugins/BakuonPrivateServerMod.dll` に自動コピーされます。
-
----
-
-## 設定ファイル
-
-初回起動後、`BepInEx/config/com.bakuon.privateserver.cfg` に設定が保存されます。
-
-| キー | 説明 |
-|---|---|
-| `AppId` | Photon PUN の App ID |
-| `ChatAppId` | Photon Chat の App ID |
-| `Region` | 接続リージョン（例: `jp`, `asia`, `eu`, `us`） |
-| `UniquePlayerId` | Chat 用プレイヤー固有 ID（自動生成・変更不要） |
-
----
-
-## 注意
-
-- 本パッチは非公式のファンプロジェクトです。ゲーム開発元・運営とは一切関係ありません。
-- 本パッチの利用は自己責任でお願いします。このパッチを使用して発生したいかなる問題についても、開発者は責任を負いません。
-- ゲームファイルは含まれていません。お持ちのゲームファイルをご使用ください。
+> 参加者全員が**同じ App ID・同じリージョン**である必要があります。

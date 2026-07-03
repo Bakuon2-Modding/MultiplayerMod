@@ -1,8 +1,8 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using ExitGames.Client.Photon;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     // PrivateServer 接続中、自分のマイカード公開項目を Photon の Player CustomProperties
     // に乗せて全クライアントへ配信する。他プレイヤーのカードを表示する際は
@@ -30,6 +30,31 @@ namespace BakuonPrivateServerMod
         private const string KEY_COUNTRY        = "BkCty";   // int     countryID
         private const string KEY_PLAYER_NAME    = "BkPnm";   // string  playerName (匿名でなければ本来の名前)
         private const string KEY_FOLLOW_LIST    = "BkFol";   // string  CSV joined userIDs this player follows
+        private const string KEY_BLOCK_LIST     = "BkBlk";   // string  CSV joined userIDs this player blocks
+
+        // avaterEquipAccessoryList の各要素は "slot,id,bone,x,y,z,rx,ry,rz,sx,sy,sz" の
+        // 12 フィールド CSV。要素間を "," で連結すると境界が消えて MenuScreenManager.
+        // ShowMyCardFront の array[1..11] アクセスが IndexOutOfRange で落ちるため、
+        // 要素間はカンマと衝突しないレコード区切り "|" で連結する。
+        private const char ACC_RECORD_SEP = '|';
+        // 1 アクセサリ要素として成立する最小フィールド数 (array[11] まで参照される)
+        private const int ACC_MIN_FIELDS = 12;
+
+        // 外部由来の accessory リストから、フィールド不足で ShowMyCardFront を
+        // クラッシュさせる不正要素を除去する。旧バージョンが残した破損データや
+        // 旧フォーマットのブロードキャストに対する防御。
+        internal static List<string> SanitizeAccessoryList(IEnumerable<string> src)
+        {
+            var result = new List<string>();
+            if (src == null) return result;
+            foreach (var entry in src)
+            {
+                if (string.IsNullOrEmpty(entry)) continue;
+                if (entry.Split(',').Length < ACC_MIN_FIELDS) continue;
+                result.Add(entry);
+            }
+            return result;
+        }
 
         // 自分の現在の MyCard 状態（SocialStore + GameManager の合成）を Photon に公開する。
         // 失敗してもゲーム本体には影響を出さない（ログのみ）。
@@ -67,7 +92,9 @@ namespace BakuonPrivateServerMod
                 props[KEY_TAP_WORD]    = card.tapWord ?? "";
                 props[KEY_TAP_EMOTION] = string.IsNullOrEmpty(card.tapEmotionID) ? "0" : card.tapEmotionID;
                 props[KEY_AVATER_UNIT] = avaterUnit;
-                props[KEY_AVATER_ACC]  = string.Join(",", accList.ToArray());
+                // 各要素は 12 フィールド CSV。要素間はカンマではなくレコード区切りで連結する。
+                var accClean = SanitizeAccessoryList(accList);
+                props[KEY_AVATER_ACC]  = string.Join(ACC_RECORD_SEP.ToString(), accClean.ToArray());
                 props[KEY_GUILD_NAME]  = gm.myGuildName ?? "";
                 props[KEY_COUNTRY]     = gm.myCountry;
                 props[KEY_PLAYER_NAME] = gm.playerName ?? "";
@@ -77,6 +104,10 @@ namespace BakuonPrivateServerMod
                 // 含まれているか調べる必要がある。
                 List<string> follows = gm.followList ?? new List<string>();
                 props[KEY_FOLLOW_LIST] = string.Join(",", follows.ToArray());
+                // 自分がブロックしているプレイヤーのリストも公開する。
+                // 他クライアントが「自分をブロックしている人 (blocker)」を逆引きするのに使う。
+                List<string> blocks = gm.blockList ?? new List<string>();
+                props[KEY_BLOCK_LIST] = string.Join(",", blocks.ToArray());
 
                 PhotonNetwork.player.SetCustomProperties(props);
             }
@@ -124,12 +155,29 @@ namespace BakuonPrivateServerMod
                     string accCsv = AsString(p.CustomProperties, KEY_AVATER_ACC, "");
                     if (!string.IsNullOrEmpty(accCsv))
                     {
-                        ui.avaterEquipAccessoryList = new List<string>(accCsv.Split(','));
+                        // レコード区切りで要素分割し、フィールド不足の不正要素は捨てる。
+                        ui.avaterEquipAccessoryList = SanitizeAccessoryList(accCsv.Split(ACC_RECORD_SEP));
                     }
                     else
                     {
                         ui.avaterEquipAccessoryList = new List<string>();
                     }
+
+                    // この相手がフォローしているリストも取り込む (フォロワー逆引き・キャッシュ用)。
+                    string followCsv = AsString(p.CustomProperties, KEY_FOLLOW_LIST, "");
+                    ui.followList = !string.IsNullOrEmpty(followCsv)
+                        ? new List<string>(followCsv.Split(','))
+                        : new List<string>();
+
+                    // この相手がブロックしているリストも取り込む (ブロッカー逆引き・キャッシュ用)。
+                    string blockCsv = AsString(p.CustomProperties, KEY_BLOCK_LIST, "");
+                    ui.blockList = !string.IsNullOrEmpty(blockCsv)
+                        ? new List<string>(blockCsv.Split(','))
+                        : new List<string>();
+
+                    // 観測したカードを疑似DB(read-replica)へ蓄積。
+                    // 以後オフライン/別ルームでも最終既知カードを引けるようになる。
+                    KnownPlayersStore.Upsert(ui);
 
                     return ui;
                 }
@@ -213,6 +261,46 @@ namespace BakuonPrivateServerMod
             catch (Exception ex)
             {
                 LogHelper.LogWarning("[MyCardBroadcast] FindFollowersFor failed: " + ex.Message);
+            }
+            return result;
+        }
+
+        // 同一ルーム内のプレイヤーで、block リストに myUserId を含む者の userID を集める。
+        // 他人をブロックしているリスト (KEY_BLOCK_LIST) を逆引きすることで「自分をブロックした人」を求める。
+        // FindFollowersFor のブロック版。
+        internal static List<string> FindBlockersFor(string myUserId)
+        {
+            var result = new List<string>();
+            if (string.IsNullOrEmpty(myUserId)) return result;
+            if (PhotonNetwork.playerList == null) return result;
+
+            try
+            {
+                foreach (PhotonPlayer p in PhotonNetwork.playerList)
+                {
+                    if (p == null) continue;
+                    if (p == PhotonNetwork.player) continue; // 自分は除外
+                    if (p.CustomProperties == null) continue;
+
+                    string csv = AsString(p.CustomProperties, KEY_BLOCK_LIST, "");
+                    if (string.IsNullOrEmpty(csv)) continue;
+
+                    string[] parts = csv.Split(',');
+                    foreach (string bu in parts)
+                    {
+                        if (bu == myUserId)
+                        {
+                            string nick = p.NickName;
+                            if (!string.IsNullOrEmpty(nick) && !result.Contains(nick))
+                                result.Add(nick);
+                            break;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[MyCardBroadcast] FindBlockersFor failed: " + ex.Message);
             }
             return result;
         }

@@ -1,8 +1,8 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using System;
 using BakuonOfflinePatch;
 
-namespace BakuonPrivateServerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // ホスト退出時に全員マイホームへ飛ばされるバグの修正
