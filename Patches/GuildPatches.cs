@@ -4,14 +4,14 @@ using BakuonOfflinePatch;
 using HarmonyLib;
 using UnityEngine;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     // ==========================================
-    // ギルド共有化パッチ群（PrivateServer モード）
+    // ギルド共有化パッチ群（Multiplayer モード）
     // ==========================================
     //
     // OfflinePatch の GuildPatches は `if (!PhotonNetwork.offlineMode) return true;` でガードして
-    // いるため、PrivateServer 接続中 (offlineMode==false) は素通りして実 NCMB を叩いてしまう
+    // いるため、Multiplayer 接続中 (offlineMode==false) は素通りして実 NCMB を叩いてしまう
     // (= NCMB が無いので事実上機能しない)。
     //
     // 本パッチ群は OnlineMode.IsActive == true のとき NCMB 呼び出しをローカル処理に差し替え、
@@ -375,7 +375,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // SendJoinRequest: PrivateServer では承認なしで直接加入 (offline と同じ扱い)
+    // SendJoinRequest: Multiplayer では承認なしで直接加入 (offline と同じ扱い)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "SendJoinRequest")]
     public static class NCMBManager_SendJoinRequest_Online_Patch

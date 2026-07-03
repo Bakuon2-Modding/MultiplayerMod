@@ -3,14 +3,15 @@ using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
 using System;
+using System.IO;
 using UnityEngine;
 using BakuonOfflinePatch;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     [BepInPlugin(PluginInfo.PLUGIN_GUID, PluginInfo.PLUGIN_NAME, PluginInfo.PLUGIN_VERSION)]
     [BepInDependency("com.bakuon.offlinepatch")]
-    public class PrivateServerPlugin : BaseUnityPlugin
+    public class MultiplayerPlugin : BaseUnityPlugin
     {
         internal static new ManualLogSource Logger;
         private Harmony harmony;
@@ -28,6 +29,10 @@ namespace PrivateServerMod
         private void Awake()
         {
             Logger = base.Logger;
+
+            // 旧名 (PrivateServerMod / com.bakuon.privateserver) 時代の設定・データを引き継ぐ。
+            // Config.Bind と ServerProfileStore.Initialize より前に実行すること。
+            MigrateLegacyData();
 
             ConfigRegion = Config.Bind(
                 "Server",
@@ -59,7 +64,7 @@ namespace PrivateServerMod
             if (string.IsNullOrEmpty(ConfigUniquePlayerId.Value))
             {
                 ConfigUniquePlayerId.Value = "P_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-                Logger.LogInfo($"[PrivateServerMod] 固有 ID を生成しました: {ConfigUniquePlayerId.Value}");
+                Logger.LogInfo($"[MultiplayerMod] 固有 ID を生成しました: {ConfigUniquePlayerId.Value}");
             }
 
             harmony = new Harmony(PluginInfo.PLUGIN_GUID);
@@ -73,23 +78,65 @@ namespace PrivateServerMod
             Application.quitting += KnownPlayersStore.ForceFlush;
 
             // タイトル画面に接続UIを表示するGameObjectを生成
-            var go = new GameObject("PrivateServerMod_UI");
+            var go = new GameObject("MultiplayerMod_UI");
             DontDestroyOnLoad(go);
             go.AddComponent<ConnectWindow>();
 
-            Logger.LogInfo($"[PrivateServerMod] v{PluginInfo.PLUGIN_VERSION} loaded");
+            Logger.LogInfo($"[MultiplayerMod] v{PluginInfo.PLUGIN_VERSION} loaded");
         }
 
         private void OnDestroy()
         {
             harmony?.UnpatchSelf();
         }
+
+        // 旧名 (PrivateServerMod) からの一回限りの移行。
+        //   - BepInEx 設定: com.bakuon.privateserver.cfg → com.bakuon.multiplayer.cfg
+        //   - データフォルダ: persistentDataPath/PrivateServerMod → /MultiplayerMod
+        // 新側が未作成のときだけコピー/リネームするため、以後の起動では何もしない。
+        private void MigrateLegacyData()
+        {
+            // --- 設定ファイル ---
+            try
+            {
+                string newCfg = Config.ConfigFilePath;
+                string dir = Path.GetDirectoryName(newCfg);
+                string oldCfg = Path.Combine(dir, "com.bakuon.privateserver.cfg");
+                if (File.Exists(oldCfg) && !File.Exists(newCfg))
+                {
+                    File.Copy(oldCfg, newCfg);
+                    Config.Reload(); // コピー後に読み直して移行値を反映
+                    Logger.LogInfo($"[MultiplayerMod] 旧設定を移行しました: {oldCfg} → {newCfg}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning($"[MultiplayerMod] 設定移行に失敗: {ex.Message}");
+            }
+
+            // --- データフォルダ (servers.json / social/) ---
+            try
+            {
+                string baseDir = Application.persistentDataPath;
+                string oldDir = Path.Combine(baseDir, "PrivateServerMod");
+                string newDir = Path.Combine(baseDir, "MultiplayerMod");
+                if (Directory.Exists(oldDir) && !Directory.Exists(newDir))
+                {
+                    Directory.Move(oldDir, newDir);
+                    Logger.LogInfo($"[MultiplayerMod] 旧データフォルダを移行しました: {oldDir} → {newDir}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning($"[MultiplayerMod] データフォルダ移行に失敗: {ex.Message}");
+            }
+        }
     }
 
     public static class PluginInfo
     {
-        public const string PLUGIN_GUID = "com.bakuon.privateserver";
-        public const string PLUGIN_NAME = "PrivateServerMod";
+        public const string PLUGIN_GUID = "com.bakuon.multiplayer";
+        public const string PLUGIN_NAME = "MultiplayerMod";
         public const string PLUGIN_VERSION = "0.1.0";
     }
 
@@ -97,17 +144,17 @@ namespace PrivateServerMod
     {
         internal static void LogInfo(string message)
         {
-            PrivateServerPlugin.Logger.LogInfo($"[{DateTime.Now:HH:mm:ss.fff}] {message}");
+            MultiplayerPlugin.Logger.LogInfo($"[{DateTime.Now:HH:mm:ss.fff}] {message}");
         }
 
         internal static void LogWarning(string message)
         {
-            PrivateServerPlugin.Logger.LogWarning($"[{DateTime.Now:HH:mm:ss.fff}] {message}");
+            MultiplayerPlugin.Logger.LogWarning($"[{DateTime.Now:HH:mm:ss.fff}] {message}");
         }
 
         internal static void LogError(string message)
         {
-            PrivateServerPlugin.Logger.LogError($"[{DateTime.Now:HH:mm:ss.fff}] {message}");
+            MultiplayerPlugin.Logger.LogError($"[{DateTime.Now:HH:mm:ss.fff}] {message}");
         }
     }
 }

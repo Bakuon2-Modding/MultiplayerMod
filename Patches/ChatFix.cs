@@ -2,7 +2,7 @@
 using System;
 using BakuonOfflinePatch;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     // ==========================================
     // チャットチャンネル購読のタイミング修正
@@ -181,7 +181,7 @@ namespace PrivateServerMod
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
                 if (gm == null) return;
 
-                string uniqueId = PrivateServerPlugin.ConfigUniquePlayerId.Value;
+                string uniqueId = MultiplayerPlugin.ConfigUniquePlayerId.Value;
                 if (string.IsNullOrEmpty(uniqueId)) return;
 
                 // "OfflineUser" または "@Offline_" プレフィックスの場合は UniquePlayerId に上書き。

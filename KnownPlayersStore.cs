@@ -7,12 +7,12 @@ using System.Threading.Tasks;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
-    // PrivateServer モードにおける「疑似DB（read-replica）」。
+    // Multiplayer モードにおける「疑似DB（read-replica）」。
     //
     // 本来 NCMB(サーバーDB) は全プレイヤーのカード情報を保持しており、相手がオフラインでも
-    // GetUserInformation で引けた。PrivateServer にはそれが無いため、MyCardBroadcast は
+    // GetUserInformation で引けた。Multiplayer にはそれが無いため、MyCardBroadcast は
     // 「今同じ Photon ルームにいる人」の CustomProperties しか読めない (= 揮発的)。
     //
     // KnownPlayersStore は、一度でも観測した他プレイヤーのカードをサーバー固有 JSON へ
@@ -23,7 +23,7 @@ namespace PrivateServerMod
     //   ・マイカード掲示板ランダムがキャッシュから出せる
     //
     // ストレージ位置:
-    //   Application.persistentDataPath/PrivateServerMod/social/known_players_{hash}.json
+    //   Application.persistentDataPath/MultiplayerMod/social/known_players_{hash}.json
     //   ({hash} は SocialStore.GetCurrentNamespaceKey() と同じ = サーバーごとに分離)
     //
     // データはあくまで「最後に観測したスナップショット」であり、中央DBのような整合性は無い。
@@ -433,7 +433,7 @@ namespace PrivateServerMod
 
         private static string GetFilePath(string key)
         {
-            string dir = Path.Combine(Application.persistentDataPath, "PrivateServerMod");
+            string dir = Path.Combine(Application.persistentDataPath, "MultiplayerMod");
             dir = Path.Combine(dir, "social");
             return Path.Combine(dir, "known_players_" + key + ".json");
         }

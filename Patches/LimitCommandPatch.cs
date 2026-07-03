@@ -3,14 +3,14 @@ using HarmonyLib;
 using UnityEngine;
 using BakuonOfflinePatch;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     // ──────────────────────────────────────────────────────────────────────
     // チャットコマンド /limit <n> でマッチング最大人数（遺跡/ボス/協力）を変更する。
     //   /limit      … 現在値を表示
     //   /limit 6    … 最大6人に（0=ゲーム標準4人）
     //
-    // 【オンライン（プライベートサーバー接続中）専用】。
+    // 【オンライン（マルチプレイ接続中）専用】。
     // ・現在の部屋にいてマスタークライアント（＝部屋を立てた人）の場合:
     //     PhotonNetwork.room.MaxPlayers を直接書き換え、今いる待合所/部屋の枠を即拡張する。
     //     （Photon の仕様上、部屋プロパティを変更できるのはマスターのみ）

@@ -2,7 +2,7 @@
 using System;
 using BakuonOfflinePatch;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     // ==========================================
     // ホスト退出時に全員マイホームへ飛ばされるバグの修正
@@ -29,7 +29,7 @@ namespace PrivateServerMod
             {
                 // 新ホストになった場合はルームを閉じない（他プレイヤーが参加できなくなるため）
                 // 元コードは新ホストが room.IsVisible = false / IsOpen = false するが、
-                // プライベートサーバーでは引き続き参加を受け付けたい場合はそのままにする
+                // マルチプレイでは引き続き参加を受け付けたい場合はそのままにする
                 if (PhotonNetwork.isMasterClient)
                 {
                     // ルームは開いたままにする

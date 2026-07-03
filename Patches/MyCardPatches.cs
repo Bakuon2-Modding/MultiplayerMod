@@ -5,14 +5,14 @@ using BakuonOfflinePatch;
 using HarmonyLib;
 using UnityEngine;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     // ==========================================
-    // MyCard 模擬パッチ群（PrivateServer モード）
+    // MyCard 模擬パッチ群（Multiplayer モード）
     // ==========================================
     //
     // OfflinePatch の同種パッチ (UIPatches.cs) は PhotonNetwork.offlineMode == true でしか
-    // 動かないため、PrivateServer 接続中は素通りして NCMB を直叩きしてしまう。
+    // 動かないため、Multiplayer 接続中は素通りして NCMB を直叩きしてしまう。
     //
     // ここでは OnlineMode.IsActive == true の場合に限り NCMB 呼び出しをローカル処理に
     // 差し替え、SocialStore でサーバー固有 JSON へ永続化する。
@@ -21,13 +21,13 @@ namespace PrivateServerMod
     internal static class MyCardLocal
     {
         // SocialStore + GameManager から自分用の UserInformation を組み立てる。
-        // OfflinePatch.MyCardBoardHelper.CreateLocalPlayerUserInformation の PrivateServer 版。
+        // OfflinePatch.MyCardBoardHelper.CreateLocalPlayerUserInformation の Multiplayer 版。
         internal static UserInformation CreateSelfUserInformation(GameManager gm)
         {
             var data = SocialStore.Current.myCard;
 
             UserInformation userInfo = new UserInformation();
-            userInfo.userID = gm.userID ?? "@PrivateServerPlayer";
+            userInfo.userID = gm.userID ?? "@MultiplayerPlayer";
             userInfo.playerName = gm.playerName ?? "Player";
             userInfo.subPlayerName = data.subPlayerName ?? "";
             userInfo.comment = data.comment ?? "";
@@ -378,7 +378,7 @@ namespace PrivateServerMod
     // 「存在しないプレイヤー名です」を表示する。
     //
     // 制約: 別ルーム / オフラインのプレイヤーは検索できない (Photon の playerList が
-    // 同一ルームのみだから)。これは PrivateServer モードの本質的制限。
+    // 同一ルームのみだから)。これは Multiplayer モードの本質的制限。
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "GetUserInformation_FromUserName")]
     public static class NCMBManager_GetUserInformation_FromUserName_Online_Patch
@@ -648,7 +648,7 @@ namespace PrivateServerMod
                     return false;
                 }
 
-                // 重複チェックは PrivateServer 側で実現できないので即時 ChangePlayerName へ
+                // 重複チェックは Multiplayer 側で実現できないので即時 ChangePlayerName へ
                 SingletonMonoBehaviour<NCMBManager>.Instance.ChangePlayerName(_userID, _changedPlayerName, _price);
                 return false;
             }

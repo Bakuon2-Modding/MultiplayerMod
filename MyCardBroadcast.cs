@@ -2,9 +2,9 @@
 using System.Collections.Generic;
 using ExitGames.Client.Photon;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
-    // PrivateServer 接続中、自分のマイカード公開項目を Photon の Player CustomProperties
+    // Multiplayer 接続中、自分のマイカード公開項目を Photon の Player CustomProperties
     // に乗せて全クライアントへ配信する。他プレイヤーのカードを表示する際は
     // PhotonNetwork.playerList から NickName==userID で引き、CustomProperties から
     // UserInformation を再構築する。

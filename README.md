@@ -1,4 +1,4 @@
-﻿# 幕オン2 プライベートサーバー接続MOD
+﻿# 幕オン2 マルチプレイMOD
 
 幕オン2を、自分で用意した **Photon Cloud アプリ**を使ってマルチプレイできるようにするパッチです。<br>
 タイトル画面で Photon の App ID (PUN / Chat) を「サーバー」として登録し、同じ App ID・同じリージョンを使う仲間同士で同時プレイができるようになります。<br>
@@ -21,14 +21,14 @@
 
 ## インストール
 
-[Releases](../../releases) から最新の `PrivateServerMod.zip` をダウンロードして解凍し、`PrivateServerMod.dll` をゲームフォルダの `BepInEx/plugins/` に配置してください。
+[Releases](../../releases) から最新の `MultiplayerMod.zip` をダウンロードして解凍し、`MultiplayerMod.dll` をゲームフォルダの `BepInEx/plugins/` に配置してください。
 
 ```
 bakuon2/
   BepInEx/
     plugins/
-      BakuonOfflinePatch.dll       ← 依存MOD（別途導入）
-      PrivateServerMod.dll   ← ここに置く
+      BakuonOfflinePatch.dll   ← 依存MOD（別途導入）
+      MultiplayerMod.dll       ← ここに置く
 ```
 
 ---
@@ -58,6 +58,6 @@ bakuon2/
    - 切断するときは同じ画面の **「切断」** ボタンを押す
 
 > **リージョンは UI から設定できません。** 既定は `jp` です。変更する場合は設定ファイル
-> `BepInEx/config/com.bakuon.privateserver.cfg` の `Region` を編集してください（全プロファイル共通）。
+> `BepInEx/config/com.bakuon.multiplayer.cfg` の `Region` を編集してください（全プロファイル共通）。
 
 > 参加者全員が**同じ App ID・同じリージョン**である必要があります。

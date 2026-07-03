@@ -4,10 +4,10 @@ using System.Reflection;
 using BakuonOfflinePatch;
 using HarmonyLib;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     // ==========================================
-    // Friend / Block 永続化（PrivateServer モード）
+    // Friend / Block 永続化（Multiplayer モード）
     // ==========================================
     //
     // OfflinePatch (RemainingServerPatches.cs) の FollowPlayer/FollowReleasePlayer/

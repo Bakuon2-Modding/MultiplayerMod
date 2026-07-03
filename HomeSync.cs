@@ -7,11 +7,11 @@ using System.Text;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
-    // PrivateServer モードで「他プレイヤーのマイホーム内装」をオンデマンドに取得する仕組み。
+    // Multiplayer モードで「他プレイヤーのマイホーム内装」をオンデマンドに取得する仕組み。
     //
-    // 本来は NCMB(UserData.EditMap)から取得するが、PrivateServer には中央DBが無い。
+    // 本来は NCMB(UserData.EditMap)から取得するが、Multiplayer には中央DBが無い。
     // そこで、家を訪問した瞬間に所有者本人へ内装を直接要求し、本人が同室に居れば
     // 自分の editMapList を返信する (RaiseEvent ベース、PhotonView 不要)。
     //

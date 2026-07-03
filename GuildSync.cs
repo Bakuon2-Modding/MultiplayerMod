@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     // 共有ギルドDB(GuildStore)をクライアント間で同期する (RaiseEvent ベース、PhotonView 不要)。
     //

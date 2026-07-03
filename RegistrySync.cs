@@ -7,9 +7,9 @@ using System.Collections.Generic;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
-    // PrivateServer モードの「疑似DB」を、入室時に MasterClient から新規参加者へ
+    // Multiplayer モードの「疑似DB」を、入室時に MasterClient から新規参加者へ
     // 1 回だけ転送して共有する仕組み (RaiseEvent ベース、PhotonView 不要)。
     //
     // 狙い: KnownPlayersStore は「自分が遭遇した相手」しか貯まらないため、一度も同じ

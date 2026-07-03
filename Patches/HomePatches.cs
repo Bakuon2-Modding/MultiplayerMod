@@ -3,14 +3,14 @@ using BakuonOfflinePatch;
 using HarmonyLib;
 using UnityEngine;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
     // ==========================================
-    // マイホーム内装の共有パッチ（PrivateServer モード）
+    // マイホーム内装の共有パッチ（Multiplayer モード）
     // ==========================================
     //
     // OfflinePatch の NCMBManager_GetAnotherMyHomeMapEditData_Patch は
-    // 「他人の家データは取得できません」と返すだけ。PrivateServer では HomeSync を使って
+    // 「他人の家データは取得できません」と返すだけ。Multiplayer では HomeSync を使って
     // 所有者本人へオンデマンドに内装を要求し、本人が同室に居れば描画する。
     //
     // OfflinePatch の Prefix より先に走らせるため [HarmonyPriority(Priority.High)] を付け、

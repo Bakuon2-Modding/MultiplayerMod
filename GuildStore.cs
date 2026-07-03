@@ -5,9 +5,9 @@ using System.Text;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace PrivateServerMod
+namespace MultiplayerMod
 {
-    // PrivateServer モードの「共有ギルドDB」。
+    // Multiplayer モードの「共有ギルドDB」。
     //
     // ギルドはプレイヤー間で共有される可変オブジェクト (定義 + メンバーリスト) であり、
     // カード (各人が自分の分を CustomProperties で配信) とは異なる。そこで:
@@ -190,7 +190,7 @@ namespace PrivateServerMod
 
         private static string GetFilePath(string key)
         {
-            string dir = Path.Combine(Application.persistentDataPath, "PrivateServerMod");
+            string dir = Path.Combine(Application.persistentDataPath, "MultiplayerMod");
             dir = Path.Combine(dir, "social");
             return Path.Combine(dir, "known_guilds_" + key + ".json");
         }
