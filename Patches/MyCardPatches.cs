@@ -130,6 +130,16 @@ namespace MultiplayerMod
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
 
+                // フレンドのID検索 (FriendScreenManager.OutputSearchResult がコールバック) の
+                // 場合のみ、未知の userID を「存在しない」として失敗で返す。
+                // それ以外の呼び出し (カード表示・ギルドメンバー等) は従来どおりスタブで
+                // 補完して成功扱いにする (UI 崩れ防止)。
+                var del = gm.delegateOnGotUserInformation;
+                bool isIdSearch = del != null
+                    && del.Target is FriendScreenManager
+                    && del.Method.Name == "OutputSearchResult";
+                bool allResolved = true;
+
                 // 自分: SocialStore から自カードを再構築。
                 // 他プレイヤー: PhotonNetwork.playerList から CustomProperties で取得。
                 //   見つからなければ最低限のスタブ (userID とプレースホルダ名のみ) で返す。
@@ -152,6 +162,15 @@ namespace MultiplayerMod
                         }
                         else
                         {
+                            // 同室にも疑似DBにも存在しない ID。
+                            allResolved = false;
+                            if (isIdSearch)
+                            {
+                                // 検索ではスタブを作らない (デタラメIDがヒットしてしまうため)
+                                LogHelper.LogInfo("[GetUserInformation/Online] ID検索ヒットなし: " + userId);
+                                continue;
+                            }
+
                             // 既に userInformationList にあればそれを温存。無ければスタブ。
                             bool exists = false;
                             foreach (var u in gm.userInformationList)
@@ -184,7 +203,7 @@ namespace MultiplayerMod
 
                 if (gm.delegateOnGotUserInformation != null)
                 {
-                    gm.delegateOnGotUserInformation(_originalList, true);
+                    gm.delegateOnGotUserInformation(_originalList, !isIdSearch || allResolved);
                 }
                 gm.initializeDelegate();
                 MyCardLocal.SetIsBusyFalse(__instance);
