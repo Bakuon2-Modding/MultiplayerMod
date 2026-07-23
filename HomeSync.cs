@@ -23,8 +23,10 @@ namespace MultiplayerMod
     internal static class HomeSync
     {
         // RegistrySync(199/198) / GuildSync(197/196/195) と衝突しない未使用番号を使う。
-        private const byte EV_HOME_REQUEST  = 194; // 訪問者 → 同室全員 : 内装要求 (content = 所有者表示名)
-        private const byte EV_HOME_RESPONSE = 193; // 所有者 → 訪問者   : 内装本体 (content = byte[] GZip, null=空部屋)
+        // REQUEST content = object[]{ 所有者表示名, seq } (旧版は string のみ)
+        // RESPONSE content = object[]{ seq, byte[] GZip }  (旧版は byte[] のみ, null=空部屋)
+        private const byte EV_HOME_REQUEST  = 194; // 訪問者 → 同室全員 : 内装要求
+        private const byte EV_HOME_RESPONSE = 193; // 所有者 → 訪問者   : 内装本体
 
         private const float ResponseTimeoutSec = 6f;
 
@@ -67,7 +69,8 @@ namespace MultiplayerMod
                 int seq = ++requestSeq;
 
                 // 同室の他者へブロードキャスト (所有者本人だけが応答する)。
-                PhotonNetwork.RaiseEvent(EV_HOME_REQUEST, ownerName, true, RaiseEventOptions.Default);
+                // seq を往復させ、遅延応答(別の家の内装)の誤適用を防ぐ。
+                PhotonNetwork.RaiseEvent(EV_HOME_REQUEST, new object[] { ownerName, seq }, true, RaiseEventOptions.Default);
                 LogHelper.LogInfo("[HomeSync] requested home layout of '" + ownerName + "'");
 
                 CoroutineRunner.Instance.StartCoroutine(TimeoutCoroutine(seq, ownerName));
@@ -100,8 +103,8 @@ namespace MultiplayerMod
             if (!OnlineMode.IsActive) return;
             try
             {
-                if (code == EV_HOME_REQUEST) HandleRequest(content as string, senderId);
-                else if (code == EV_HOME_RESPONSE) HandleResponse(content as byte[]);
+                if (code == EV_HOME_REQUEST) HandleRequest(content, senderId);
+                else if (code == EV_HOME_RESPONSE) HandleResponse(content);
             }
             catch (Exception ex)
             {
@@ -110,8 +113,22 @@ namespace MultiplayerMod
         }
 
         // 所有者本人だけが自分の内装を返信する。
-        private static void HandleRequest(string ownerName, int requesterActor)
+        private static void HandleRequest(object content, int requesterActor)
         {
+            // 新形式 object[]{name, seq} / 旧形式 string の両方を受ける
+            string ownerName = null;
+            int seq = -1;
+            var arr = content as object[];
+            if (arr != null && arr.Length >= 2)
+            {
+                ownerName = arr[0] as string;
+                if (arr[1] is int) seq = (int)arr[1];
+            }
+            else
+            {
+                ownerName = content as string;
+            }
+
             if (string.IsNullOrEmpty(ownerName) || requesterActor <= 0) return;
             var gm = SingletonMonoBehaviour<GameManager>.Instance;
             if (gm == null) return;
@@ -119,15 +136,37 @@ namespace MultiplayerMod
 
             byte[] payload = Compress(JoinLines(gm.editMapList)); // 空部屋なら null
             var opts = new RaiseEventOptions { TargetActors = new int[] { requesterActor } };
-            PhotonNetwork.RaiseEvent(EV_HOME_RESPONSE, payload, true, opts);
+            // seq 付き要求には seq 付きで返す (旧版要求者には旧形式で返す)
+            object response = (seq >= 0) ? (object)new object[] { seq, payload } : (object)payload;
+            PhotonNetwork.RaiseEvent(EV_HOME_RESPONSE, response, true, opts);
             LogHelper.LogInfo("[HomeSync] sent own layout (" + (payload != null ? payload.Length : 0) +
                 "B) to actor=" + requesterActor);
         }
 
         // 訪問者側で内装を受信して描画する。
-        private static void HandleResponse(byte[] payload)
+        private static void HandleResponse(object content)
         {
             if (!waiting) return; // 要求していない/タイムアウト済みは無視
+
+            byte[] payload;
+            var arr = content as object[];
+            if (arr != null && arr.Length >= 2)
+            {
+                // 新形式: seq を照合し、過去の要求への遅延応答(別の家の内装)を捨てる
+                int seq = (arr[0] is int) ? (int)arr[0] : -1;
+                if (seq != requestSeq)
+                {
+                    LogHelper.LogInfo("[HomeSync] dropped stale response (seq=" + seq + ", current=" + requestSeq + ")");
+                    return;
+                }
+                payload = arr[1] as byte[];
+            }
+            else
+            {
+                // 旧形式 (seq なし): 従来通り waiting のみで判定
+                payload = content as byte[];
+            }
+
             waiting = false;
 
             var gm = SingletonMonoBehaviour<GameManager>.Instance;

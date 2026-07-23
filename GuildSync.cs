@@ -92,7 +92,7 @@ namespace MultiplayerMod
             if (!OnlineMode.IsActive) return;
             try
             {
-                if (code == EV_GUILD_UPSERT) HandleUpsert(content);
+                if (code == EV_GUILD_UPSERT) HandleUpsert(content, senderId);
                 else if (code == EV_GUILD_REQUEST) HandleRequest(senderId);
                 else if (code == EV_GUILD_CHUNK) HandleChunk(content);
             }
@@ -137,12 +137,32 @@ namespace MultiplayerMod
                 LogHelper.LogInfo("[GuildSync] ギルド同期: " + changed.Count + " 件取り込み");
         }
 
-        private static void HandleUpsert(object content)
+        private static void HandleUpsert(object content, int senderId)
         {
             string json = content as string;
             if (string.IsNullOrEmpty(json)) return;
-            var rec = GuildStore.MergeJson(json);
+            // 送信者の userID (= NickName) を解決し、対象ギルドの関係者かを検証してから取り込む。
+            // 送信直後に退室した等で解決できない場合は可用性優先で検証なし (null) とする。
+            string senderUid = FindSenderUserId(senderId);
+            var rec = GuildStore.MergeJson(json, senderUid);
             if (rec != null) GuildLocal.ApplyRecordToGM(rec);
+        }
+
+        private static string FindSenderUserId(int senderId)
+        {
+            try
+            {
+                var list = PhotonNetwork.playerList;
+                if (list != null)
+                {
+                    foreach (var p in list)
+                    {
+                        if (p != null && p.ID == senderId) return p.NickName;
+                    }
+                }
+            }
+            catch { }
+            return null;
         }
     }
 }

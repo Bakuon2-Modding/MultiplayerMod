@@ -109,7 +109,7 @@ namespace MultiplayerMod
             if (entryJsons == null) return changed;
             foreach (string ej in entryJsons)
             {
-                GuildRecord rec = MergeNoSave(ej);
+                GuildRecord rec = MergeRecord(ParseRecord(ej));
                 if (rec != null) changed.Add(rec);
             }
             if (changed.Count > 0) SaveNow();
@@ -117,14 +117,24 @@ namespace MultiplayerMod
         }
 
         // 1 レコードをマージ (保存あり)。変化したら返す。
-        internal static GuildRecord MergeJson(string entryJson)
+        // senderUid が指定された場合、送信者がそのギルドの関係者かを検証してから取り込む
+        // (無関係なクライアントによるギルド乗っ取り/改変の防止)。null なら検証しない。
+        internal static GuildRecord MergeJson(string entryJson, string senderUid)
         {
-            GuildRecord rec = MergeNoSave(entryJson);
+            GuildRecord incoming = ParseRecord(entryJson);
+            if (incoming == null) return null;
+            if (senderUid != null && !IsSenderAssociated(incoming, senderUid))
+            {
+                LogHelper.LogWarning("[GuildStore] 関係者でない送信者 '" + senderUid
+                    + "' からのギルド更新を拒否: " + incoming.guildName);
+                return null;
+            }
+            GuildRecord rec = MergeRecord(incoming);
             if (rec != null) SaveNow();
             return rec;
         }
 
-        private static GuildRecord MergeNoSave(string entryJson)
+        private static GuildRecord ParseRecord(string entryJson)
         {
             if (string.IsNullOrEmpty(entryJson)) return null;
             GuildRecord incoming;
@@ -132,6 +142,22 @@ namespace MultiplayerMod
             catch { return null; }
             if (incoming == null || string.IsNullOrEmpty(incoming.guildName)) return null;
             if (incoming.guildMemberUserIDList == null) incoming.guildMemberUserIDList = new List<string>();
+            return incoming;
+        }
+
+        private static GuildRecord MergeRecord(GuildRecord incoming)
+        {
+            if (incoming == null) return null;
+
+            // 未来の ticks は受信時刻へクランプする。時計が大きくずれた/悪意ある
+            // クライアントの「未来打刻」が last-writer-wins を永久に支配するのを防ぐ
+            // (クランプ後も通常の更新で上書き可能になる)。
+            long maxAllowed = DateTime.UtcNow.Ticks + FutureTicksToleranceTicks;
+            if (incoming.lastModifiedTicks > maxAllowed)
+            {
+                LogHelper.LogWarning("[GuildStore] 未来の ticks を受信時刻へクランプ: " + incoming.guildName);
+                incoming.lastModifiedTicks = DateTime.UtcNow.Ticks;
+            }
 
             var map = CurrentMap();
             GuildRecord existing;
@@ -142,6 +168,31 @@ namespace MultiplayerMod
             }
             map[incoming.guildName] = incoming;
             return incoming;
+        }
+
+        // 許容する時計ずれ (5分)。これを超える未来打刻はクランプ対象。
+        private static readonly long FutureTicksToleranceTicks = TimeSpan.FromMinutes(5).Ticks;
+
+        // 送信者 (userID) が対象ギルドの関係者かどうか。
+        // 関係者 = 受信レコードまたは手元レコードの guildMaster か メンバー。
+        // (作成=新masterとして含まれる / 加入=新レコードに自分が含まれる /
+        //  脱退=旧レコードに自分が含まれる / 追放・編集・解散=master、をすべて許容する)
+        private static bool IsSenderAssociated(GuildRecord incoming, string senderUid)
+        {
+            if (string.IsNullOrEmpty(senderUid)) return false;
+            if (incoming == null) return false;
+            if (senderUid == incoming.guildMasterUserID) return true;
+            if (incoming.guildMemberUserIDList != null
+                && incoming.guildMemberUserIDList.Contains(senderUid)) return true;
+
+            GuildRecord existing;
+            if (CurrentMap().TryGetValue(incoming.guildName, out existing) && existing != null)
+            {
+                if (senderUid == existing.guildMasterUserID) return true;
+                if (existing.guildMemberUserIDList != null
+                    && existing.guildMemberUserIDList.Contains(senderUid)) return true;
+            }
+            return false;
         }
 
         // ---- 変換 ----
@@ -209,19 +260,47 @@ namespace MultiplayerMod
                     foreach (string ej in file.entries)
                     {
                         if (string.IsNullOrEmpty(ej)) continue;
-                        var r = JsonUtility.FromJson<GuildRecord>(ej);
-                        if (r == null || string.IsNullOrEmpty(r.guildName)) continue;
-                        if (r.guildMemberUserIDList == null) r.guildMemberUserIDList = new List<string>();
-                        map[r.guildName] = r;
+                        // 1 エントリの破損で全体を捨てないよう、エントリ単位で握りつぶす
+                        try
+                        {
+                            var r = JsonUtility.FromJson<GuildRecord>(ej);
+                            if (r == null || string.IsNullOrEmpty(r.guildName)) continue;
+                            if (r.guildMemberUserIDList == null) r.guildMemberUserIDList = new List<string>();
+                            map[r.guildName] = r;
+                        }
+                        catch { /* 破損エントリはスキップ */ }
                     }
                 }
+                PurgeOldTombstones(map);
                 LogHelper.LogInfo("[GuildStore] loaded " + key + " (" + map.Count + " guilds)");
             }
             catch (Exception ex)
             {
                 LogHelper.LogError("[GuildStore] Load failed for " + key + ": " + ex.Message);
+                // 次の保存が破損前の正常データを上書きしてしまうため退避しておく
+                StoreFileUtil.BackupCorruptFile(path, "[GuildStore]");
             }
             return map;
+        }
+
+        // 古い tombstone (削除済みギルドの痕跡) を破棄する。放置すると永久に蓄積し、
+        // 入室のたびに全件送信されるため。90日あれば削除は全アクティブプレイヤーへ
+        // 伝播済みとみなす (それ以上離れていた人が stale なギルドを復活させ得るのは許容)。
+        private static readonly long TombstoneRetentionTicks = TimeSpan.FromDays(90).Ticks;
+
+        private static void PurgeOldTombstones(Dictionary<string, GuildRecord> map)
+        {
+            if (map == null) return;
+            long cutoff = DateTime.UtcNow.Ticks - TombstoneRetentionTicks;
+            var removeKeys = new List<string>();
+            foreach (var kv in map)
+            {
+                var r = kv.Value;
+                if (r != null && r.deleted && r.lastModifiedTicks < cutoff) removeKeys.Add(kv.Key);
+            }
+            foreach (var k in removeKeys) map.Remove(k);
+            if (removeKeys.Count > 0)
+                LogHelper.LogInfo("[GuildStore] purged " + removeKeys.Count + " old tombstones");
         }
 
         private static void SaveNow()

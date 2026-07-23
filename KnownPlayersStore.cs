@@ -42,6 +42,23 @@ namespace MultiplayerMod
         private static float lastFlushTime = -999f;
         private const float FlushIntervalSec = 5f;
 
+        // 肥大化防止: 蓄積は観測順に無限成長するため、observed の古い順に剪定して
+        // 上限件数に収める (ExportNewestRecords の転送上限と同じ値)。
+        private const int MaxRecords = 2000;
+
+        // map が上限を超えていたら lastSeenTicks の古い順に削除して収める。
+        private static void PruneIfNeeded(Dictionary<string, KnownPlayerData> map)
+        {
+            if (map == null || map.Count <= MaxRecords) return;
+            var all = new List<KnownPlayerData>(map.Values);
+            all.Sort((a, b) => b.lastSeenTicks.CompareTo(a.lastSeenTicks));
+            for (int i = MaxRecords; i < all.Count; i++)
+            {
+                if (all[i] != null && !string.IsNullOrEmpty(all[i].userID)) map.Remove(all[i].userID);
+            }
+            LogHelper.LogInfo("[KnownPlayersStore] pruned to " + map.Count + " players");
+        }
+
         private static Dictionary<string, KnownPlayerData> CurrentMap()
         {
             string key = SocialStore.GetCurrentNamespaceKey();
@@ -98,6 +115,11 @@ namespace MultiplayerMod
             if (incoming.followList == null) incoming.followList = new List<string>();
             if (incoming.blockList == null) incoming.blockList = new List<string>();
 
+            // 未来の ticks は受信時刻へクランプ (時計ずれ/未来打刻が「最新」として
+            // 永久に居座り、以後の正規更新をすべて弾いてしまうのを防ぐ)。
+            long maxAllowed = DateTime.UtcNow.Ticks + TimeSpan.FromMinutes(5).Ticks;
+            if (incoming.lastSeenTicks > maxAllowed) incoming.lastSeenTicks = DateTime.UtcNow.Ticks;
+
             var map = CurrentMap();
             KnownPlayerData existing;
             if (map.TryGetValue(incoming.userID, out existing)
@@ -144,9 +166,17 @@ namespace MultiplayerMod
         }
 
         // 切断/アプリ終了など、確実に永続化したいタイミングで呼ぶ (同期書き込み)。
+        // 先に投入済みのバックグラウンド書き込みが完了するのを待ってから同期書き込みする
+        // (待たないと、プロセス即終了で書き込み途中のデータが失われる/古い内容で上書きされる)。
         internal static void ForceFlush()
         {
-            try { FlushDirty(false); }
+            try
+            {
+                Task chain;
+                lock (chainLock) { chain = writeChain; }
+                try { chain.Wait(3000); } catch { /* 書き込み側でログ済み */ }
+                FlushDirty(false);
+            }
             catch (Exception ex) { LogHelper.LogWarning("[KnownPlayersStore] ForceFlush failed: " + ex.Message); }
         }
 
@@ -185,7 +215,11 @@ namespace MultiplayerMod
                     catch { continue; }
                     if (MergeEntry(d)) changed++;
                 }
-                if (changed > 0) MarkDirtyAndMaybeFlush(SocialStore.GetCurrentNamespaceKey());
+                if (changed > 0)
+                {
+                    PruneIfNeeded(CurrentMap()); // 大量受信で上限を超えたら古い順に剪定
+                    MarkDirtyAndMaybeFlush(SocialStore.GetCurrentNamespaceKey());
+                }
             }
             catch (Exception ex)
             {
@@ -456,19 +490,28 @@ namespace MultiplayerMod
                     foreach (string entryJson in file.entries)
                     {
                         if (string.IsNullOrEmpty(entryJson)) continue;
-                        var d = JsonUtility.FromJson<KnownPlayerData>(entryJson);
-                        if (d == null || string.IsNullOrEmpty(d.userID)) continue;
-                        if (d.avaterEquipAccessoryList == null) d.avaterEquipAccessoryList = new List<string>();
-                        if (d.followList == null) d.followList = new List<string>();
-                        if (d.blockList == null) d.blockList = new List<string>();
-                        map[d.userID] = d;
+                        // 1 エントリの破損で全体を捨てないよう、エントリ単位で握りつぶす
+                        try
+                        {
+                            var d = JsonUtility.FromJson<KnownPlayerData>(entryJson);
+                            if (d == null || string.IsNullOrEmpty(d.userID)) continue;
+                            if (d.avaterEquipAccessoryList == null) d.avaterEquipAccessoryList = new List<string>();
+                            if (d.followList == null) d.followList = new List<string>();
+                            if (d.blockList == null) d.blockList = new List<string>();
+                            map[d.userID] = d;
+                        }
+                        catch { /* 破損エントリはスキップ */ }
                     }
                 }
+                PruneIfNeeded(map);
                 LogHelper.LogInfo("[KnownPlayersStore] loaded " + key + " (" + map.Count + " players)");
             }
             catch (Exception ex)
             {
                 LogHelper.LogError("[KnownPlayersStore] Load failed for " + key + ": " + ex.Message);
+                // ファイル全体が壊れている場合、次の保存で正常だったデータごと空で上書き
+                // してしまうため、証拠と復旧手段として .corrupt へ退避しておく。
+                StoreFileUtil.BackupCorruptFile(path, "[KnownPlayersStore]");
             }
             return map;
         }
@@ -497,16 +540,25 @@ namespace MultiplayerMod
             }
 
             // ファイル書き込み (I/O) はメインスレッドのヒッチ要因なので、通常は別スレッドへ。
+            // チェーン (ContinueWith) で FIFO を保証し、古い内容が後から書かれて
+            // 新しい内容を潰す逆転を防ぐ。ForceFlush はこのチェーンの完了を待つ。
             if (background)
             {
                 string p = path, j = json;
-                Task.Run(() => WriteFile(p, j));
+                lock (chainLock)
+                {
+                    writeChain = writeChain.ContinueWith(_ => WriteFile(p, j));
+                }
             }
             else
             {
                 WriteFile(path, json);
             }
         }
+
+        // バックグラウンド書き込みの直列化チェーン (FIFO)。
+        private static readonly object chainLock = new object();
+        private static Task writeChain = Task.CompletedTask;
 
         // 実ファイル書き込み。スレッド間で同一ファイルに競合しないよう lock で直列化する。
         private static void WriteFile(string path, string json)

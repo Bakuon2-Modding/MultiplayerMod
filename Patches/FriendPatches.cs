@@ -81,6 +81,8 @@ namespace MultiplayerMod
                 RegistrySync.RequestOnJoin();
                 // 共有ギルドレジストリも master から同期する。
                 GuildSync.RequestOnJoin();
+                // 共有メールレジストリも master から同期する (不在中に届いた手紙の受信)。
+                MailSync.RequestOnJoin();
             }
             catch (Exception ex)
             {
@@ -102,6 +104,7 @@ namespace MultiplayerMod
             FriendSync.LoadedThisSession = false;
             RegistrySync.ResetSession();
             GuildSync.ResetSession();
+            MailSync.ResetSession();
             // 切断時に保留中の既知プレイヤーキャッシュを確実に書き出す。
             KnownPlayersStore.ForceFlush();
         }

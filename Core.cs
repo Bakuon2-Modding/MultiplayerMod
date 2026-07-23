@@ -74,6 +74,7 @@ namespace MultiplayerMod
             RegistrySync.Register();
             GuildSync.Register();
             HomeSync.Register();
+            MailSync.Register();
             // アプリ終了時に保留中の既知プレイヤーキャッシュを確実に書き出す。
             Application.quitting += KnownPlayersStore.ForceFlush;
 
@@ -137,7 +138,7 @@ namespace MultiplayerMod
     {
         public const string PLUGIN_GUID = "com.bakuon.multiplayer";
         public const string PLUGIN_NAME = "MultiplayerMod";
-        public const string PLUGIN_VERSION = "0.1.0";
+        public const string PLUGIN_VERSION = "0.2.0";
     }
 
     internal static class LogHelper

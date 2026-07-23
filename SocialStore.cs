@@ -115,6 +115,8 @@ namespace MultiplayerMod
             catch (Exception ex)
             {
                 LogHelper.LogError("[SocialStore] Load failed for " + key + ": " + ex.Message);
+                // 次の保存が破損前の正常データを上書きしてしまうため退避しておく
+                StoreFileUtil.BackupCorruptFile(path, "[SocialStore]");
                 return new SocialData();
             }
         }
