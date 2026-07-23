@@ -3,6 +3,8 @@
 幕オン2を、自分で用意した **Photon Cloud アプリ**を使ってマルチプレイできるようにするパッチです。<br>
 タイトル画面で Photon の App ID (PUN / Chat) を「サーバー」として登録し、同じ App ID・同じリージョンを使う仲間同士で同時プレイができるようになります。<br>
 
+> ⚠️ 本MODは基盤MOD **[BakuonOfflinePatch](https://github.com/Bakuon2-Modding/OfflinePatch)（オフライン化パッチ）の導入が必須**です。単体では動作しません。
+
 ---
 
 ## 必要環境
