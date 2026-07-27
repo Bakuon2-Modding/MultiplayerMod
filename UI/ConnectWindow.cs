@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using BakuonOfflinePatch;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     /// <summary>
     /// タイトル画面に「マルチプレイ接続」UIを表示する。
@@ -337,7 +337,7 @@ namespace MultiplayerMod
             var gm = SingletonMonoBehaviour<GameManager>.Instance;
             if (gm != null)
             {
-                gm.userID = MultiplayerPlugin.ConfigUniquePlayerId.Value;
+                gm.userID = PrivateServerPlugin.ConfigUniquePlayerId.Value;
                 LogHelper.LogInfo("[ConnectWindow] userID を固有 ID に設定: " + gm.userID);
             }
 

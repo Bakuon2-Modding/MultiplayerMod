@@ -1,7 +1,7 @@
 ﻿using System.Collections.Generic;
 using ExitGames.Client.Photon;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     internal static class AnonymousMode
     {
@@ -53,8 +53,8 @@ namespace MultiplayerMod
             }
 
             // 全候補を列挙してランダム順に試す
-            string[] prefixes = SplitConfig(MultiplayerPlugin.ConfigAnonymousPrefixes?.Value, "名無し");
-            string[] suffixes = SplitConfig(MultiplayerPlugin.ConfigAnonymousSuffixes?.Value, "志士");
+            string[] prefixes = SplitConfig(PrivateServerPlugin.ConfigAnonymousPrefixes?.Value, "名無し");
+            string[] suffixes = SplitConfig(PrivateServerPlugin.ConfigAnonymousSuffixes?.Value, "志士");
 
             var candidates = new List<string>(prefixes.Length * suffixes.Length);
             foreach (var pref in prefixes)

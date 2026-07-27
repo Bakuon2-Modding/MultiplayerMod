@@ -3,7 +3,7 @@ using BakuonOfflinePatch;
 using HarmonyLib;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // マイホーム内装の共有パッチ（Multiplayer モード）

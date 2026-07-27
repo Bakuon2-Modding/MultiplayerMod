@@ -3,7 +3,7 @@ using HarmonyLib;
 using UnityEngine;
 using BakuonOfflinePatch;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ──────────────────────────────────────────────────────────────────────
     // チャットコマンド /limit <n> でマッチング最大人数（遺跡/ボス/協力）を変更する。

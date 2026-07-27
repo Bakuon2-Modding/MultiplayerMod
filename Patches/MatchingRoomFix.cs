@@ -2,7 +2,7 @@
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // MatchingRoomController: ルーム情報定期ブロードキャスト修正

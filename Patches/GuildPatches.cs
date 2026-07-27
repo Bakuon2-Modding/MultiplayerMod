@@ -4,7 +4,7 @@ using BakuonOfflinePatch;
 using HarmonyLib;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // ギルド共有化パッチ群（Multiplayer モード）

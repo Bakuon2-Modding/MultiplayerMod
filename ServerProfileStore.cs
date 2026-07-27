@@ -4,9 +4,9 @@ using System.IO;
 using System.Text;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
-    // マルチプレイ接続先プロファイルを persistentDataPath/MultiplayerMod/servers.json に永続化する。
+    // マルチプレイ接続先プロファイルを persistentDataPath/PrivateServerMod/servers.json に永続化する。
     internal static class ServerProfileStore
     {
         private static ServerProfilesData data = new ServerProfilesData();
@@ -116,7 +116,7 @@ namespace MultiplayerMod
 
         private static string GetFilePath()
         {
-            string dir = Path.Combine(Application.persistentDataPath, "MultiplayerMod");
+            string dir = Path.Combine(Application.persistentDataPath, "PrivateServerMod");
             return Path.Combine(dir, "servers.json");
         }
 

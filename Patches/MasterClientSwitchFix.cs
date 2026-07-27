@@ -2,7 +2,7 @@
 using System;
 using BakuonOfflinePatch;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // ホスト退出時に全員マイホームへ飛ばされるバグの修正

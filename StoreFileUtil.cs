@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using BakuonOfflinePatch;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ストア永続化ファイルの共通ユーティリティ。
     internal static class StoreFileUtil

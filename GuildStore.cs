@@ -5,7 +5,7 @@ using System.Text;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // Multiplayer モードの「共有ギルドDB」。
     //
@@ -241,7 +241,7 @@ namespace MultiplayerMod
 
         private static string GetFilePath(string key)
         {
-            string dir = Path.Combine(Application.persistentDataPath, "MultiplayerMod");
+            string dir = Path.Combine(Application.persistentDataPath, "PrivateServerMod");
             dir = Path.Combine(dir, "social");
             return Path.Combine(dir, "known_guilds_" + key + ".json");
         }

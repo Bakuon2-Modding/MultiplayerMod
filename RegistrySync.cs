@@ -7,7 +7,7 @@ using System.Collections.Generic;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // Multiplayer モードの「疑似DB」を、入室時に MasterClient から新規参加者へ
     // 1 回だけ転送して共有する仕組み (RaiseEvent ベース、PhotonView 不要)。

@@ -7,7 +7,7 @@ using System.Text;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // Multiplayer モードで「他プレイヤーのマイホーム内装」をオンデマンドに取得する仕組み。
     //

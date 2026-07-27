@@ -1,7 +1,7 @@
 ﻿using HarmonyLib;
 using BakuonOfflinePatch;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // PUNController.RejoinCurrentRoom: MMOルーム再入室の修正

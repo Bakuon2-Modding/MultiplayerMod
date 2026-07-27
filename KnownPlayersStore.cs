@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // Multiplayer モードにおける「疑似DB（read-replica）」。
     //
@@ -23,7 +23,7 @@ namespace MultiplayerMod
     //   ・マイカード掲示板ランダムがキャッシュから出せる
     //
     // ストレージ位置:
-    //   Application.persistentDataPath/MultiplayerMod/social/known_players_{hash}.json
+    //   Application.persistentDataPath/PrivateServerMod/social/known_players_{hash}.json
     //   ({hash} は SocialStore.GetCurrentNamespaceKey() と同じ = サーバーごとに分離)
     //
     // データはあくまで「最後に観測したスナップショット」であり、中央DBのような整合性は無い。
@@ -467,7 +467,7 @@ namespace MultiplayerMod
 
         private static string GetFilePath(string key)
         {
-            string dir = Path.Combine(Application.persistentDataPath, "MultiplayerMod");
+            string dir = Path.Combine(Application.persistentDataPath, "PrivateServerMod");
             dir = Path.Combine(dir, "social");
             return Path.Combine(dir, "known_players_" + key + ".json");
         }

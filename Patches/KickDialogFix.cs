@@ -2,7 +2,7 @@ using System;
 using BakuonOfflinePatch;
 using HarmonyLib;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // シティ追放提案ダイアログの固着対策 + 診断ログ (Multiplayer モード)

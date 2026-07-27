@@ -5,7 +5,7 @@ using BakuonOfflinePatch;
 using HarmonyLib;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // MyCard 模擬パッチ群（Multiplayer モード）

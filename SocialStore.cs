@@ -6,13 +6,13 @@ using System.Text;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // Multiplayer 接続時のソーシャルデータ（マイカード編集内容・フォロー・ブロック）を
     // サーバー固有の JSON ファイルへ永続化する。
     //
     // ストレージ位置:
-    //   Application.persistentDataPath/MultiplayerMod/social/server_{hash}.json
+    //   Application.persistentDataPath/PrivateServerMod/social/server_{hash}.json
     //
     // 名前空間キー: SHA1(AppId + "|" + Region) の上位 12hex
     //   → サーバー (= Photon AppId+Region の組合せ) ごとにデータが分離されるので、
@@ -56,8 +56,8 @@ namespace MultiplayerMod
         {
             var profile = ServerProfileStore.Selected;
             string app = profile != null ? (profile.AppId ?? "") : "";
-            string region = MultiplayerPlugin.ConfigRegion != null
-                ? (MultiplayerPlugin.ConfigRegion.Value ?? "")
+            string region = PrivateServerPlugin.ConfigRegion != null
+                ? (PrivateServerPlugin.ConfigRegion.Value ?? "")
                 : "";
             if (string.IsNullOrEmpty(region)) region = "jp";
 
@@ -73,7 +73,7 @@ namespace MultiplayerMod
 
         private static string GetFilePath(string key)
         {
-            string dir = Path.Combine(Application.persistentDataPath, "MultiplayerMod");
+            string dir = Path.Combine(Application.persistentDataPath, "PrivateServerMod");
             dir = Path.Combine(dir, "social");
             return Path.Combine(dir, "server_" + key + ".json");
         }

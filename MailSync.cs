@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using BakuonOfflinePatch;
 using UnityEngine;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // 共有メールDB(MailStore)をクライアント間で同期する (GuildSync と同じ方式)。
     //

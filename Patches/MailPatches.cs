@@ -4,7 +4,7 @@ using BakuonOfflinePatch;
 using HarmonyLib;
 using NCMB;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // 手紙 (ユーザーメッセージ) の疑似DB化 (Multiplayer モード)

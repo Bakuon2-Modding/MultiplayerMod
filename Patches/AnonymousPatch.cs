@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using BakuonOfflinePatch;
 using HarmonyLib;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ルーム参加時: 匿名名を確定し、GameManager.playerName を書き換える。
     // 全匿名名が使用中で確保できなかった場合はユーザーに通知して接続を中止する。

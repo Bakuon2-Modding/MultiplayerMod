@@ -2,7 +2,7 @@
 using System;
 using BakuonOfflinePatch;
 
-namespace MultiplayerMod
+namespace PrivateServerMod
 {
     // ==========================================
     // PUNController.StartConnectToMasterServer
@@ -55,7 +55,7 @@ namespace MultiplayerMod
 
                 // 固定リージョンで接続（BestRegionだと場所によって異なるリージョンに振られる）
                 // Region はサーバープロファイルには含めず、グローバル config (ConfigRegion) を全プロファイル共通で使う。
-                string regionStr = MultiplayerPlugin.ConfigRegion.Value;
+                string regionStr = PrivateServerPlugin.ConfigRegion.Value;
                 if (string.IsNullOrEmpty(regionStr)) regionStr = "jp";
 
                 CloudRegionCode regionCode;
