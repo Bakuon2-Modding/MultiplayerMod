@@ -57,6 +57,18 @@
       <Private>False</Private>
     </Reference>
 
+    <!-- uGUI（TextMeshProUGUI の基底 MaskableGraphic） -->
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\UnityEngine.UI.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
+    <!-- TextMeshPro（リザルトサムネイルの leftText/mainText） -->
+    <Reference Include="Unity.TextMeshPro">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\Unity.TextMeshPro.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
     <!-- Photon3Unity3D（ExitGames.Client.Photon.Hashtable 等） -->
     <Reference Include="Photon3Unity3D">
       <HintPath>$(GamePath)\bakuon2_Data\Managed\Photon3Unity3D.dll</HintPath>
