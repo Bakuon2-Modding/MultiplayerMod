@@ -63,6 +63,12 @@ namespace PrivateServerMod
                 {
                     gm.myGuildName = "";
                     gm.isGuildMaster = false;
+                    if (gm.myPlayerObject != null)
+                    {
+                        var fc = gm.myPlayerObject.GetComponent<FieldCharacterController>();
+                        if (fc != null) fc.myGuildName = "";
+                    }
+                    UnsubscribeGuildChatChannel(rec.guildName);
                 }
                 return;
             }
@@ -86,6 +92,49 @@ namespace PrivateServerMod
         }
 
         internal static void SetIsBusyFalse(NCMBManager mgr) { MyCardLocal.SetIsBusyFalse(mgr); }
+
+        // Photon Chat のギルドチャンネル購読。バニラは加入/作成の直後に Subscribe する
+        // (NCMBManager.CreateGuild2/JoinGuild)。Prefix 差し替えでこれが抜けると
+        // チャット再接続 (エリア移動) までギルドチャットが送信できない。
+        // 未接続時は何もしない (PhotonChatManager.OnConnected の自動購読に任せる)。
+        internal static void SubscribeGuildChatChannel(string guildName)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(guildName)) return;
+                var chatManager = SingletonMonoBehaviour<PhotonChatManager>.Instance;
+                if (chatManager == null || chatManager.chatClient == null) return;
+                if (!chatManager.chatClient.CanChat) return;
+                if (!chatManager.chatClient.CanChatInChannel(guildName))
+                {
+                    chatManager.chatClient.Subscribe(new string[] { guildName });
+                    LogHelper.LogInfo("[Guild/Online] ギルドチャンネル購読: " + guildName);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[Guild/Online] ギルドチャンネル購読失敗: " + ex.Message);
+            }
+        }
+
+        // 脱退/追放/解散時のチャンネル購読解除 (バニラ NCMBManager.LeaveGuild /
+        // PhotonChatManager の "BanishGuild" 受信処理に相当)。
+        internal static void UnsubscribeGuildChatChannel(string guildName)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(guildName)) return;
+                var chatManager = SingletonMonoBehaviour<PhotonChatManager>.Instance;
+                if (chatManager == null || chatManager.chatClient == null) return;
+                if (!chatManager.chatClient.CanChat) return;
+                chatManager.chatClient.Unsubscribe(new string[] { guildName });
+                LogHelper.LogInfo("[Guild/Online] ギルドチャンネル購読解除: " + guildName);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[Guild/Online] ギルドチャンネル購読解除失敗: " + ex.Message);
+            }
+        }
     }
 
 
@@ -128,6 +177,7 @@ namespace PrivateServerMod
                 gm.ShowSystemMessage("ギルド[" + _guildName + "]を作成しました");
                 gm.myGuildName = _guildName;
                 gm.isGuildMaster = true;
+                GuildLocal.SubscribeGuildChatChannel(_guildName);
 
                 foreach (var ui in gm.userInformationList)
                     if (ui.userID == gm.userID) ui.guildName = _guildName;
@@ -177,6 +227,7 @@ namespace PrivateServerMod
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
                 gm.myGuildName = _guildName;
                 gm.isGuildMaster = _isGuildMaster;
+                GuildLocal.SubscribeGuildChatChannel(_guildName);
 
                 foreach (var ui in gm.userInformationList)
                     if (ui.userID == gm.userID) ui.guildName = _guildName;
@@ -343,6 +394,7 @@ namespace PrivateServerMod
                 gm.ShowSystemMessage("ギルドに加入しました");
                 gm.myGuildName = _guildName;
                 gm.isGuildMaster = (info.guildMasterUserID == _userID);
+                GuildLocal.SubscribeGuildChatChannel(_guildName);
 
                 foreach (var ui in gm.userInformationList)
                     if (ui.userID == _userID) ui.guildName = _guildName;
@@ -459,6 +511,7 @@ namespace PrivateServerMod
                     if (fc != null) fc.myGuildName = "";
                 }
 
+                GuildLocal.UnsubscribeGuildChatChannel(_guildName);
                 GuildLocal.RemoveGuildInfoInGM(_guildName); // 自分の表示リストからは外す
                 OfflineSaveDataManager.SaveAllData();
                 GuildLocal.SetIsBusyFalse(__instance);
@@ -500,6 +553,24 @@ namespace PrivateServerMod
                 gm.ShowSystemMessage("ギルドから追放しました");
                 foreach (var ui in gm.userInformationList)
                     if (ui.userID == _userID) ui.guildName = "";
+
+                // 追放された本人へバニラ互換の "BanishGuild" プライベートメッセージを送る。
+                // 受信側は PhotonChatManager の既存ハンドラが myGuildName クリアと
+                // ギルドチャンネルの Unsubscribe を行う (EV_GUILD_UPSERT だけだと
+                // ApplyRecordToGM の自己修復が本人をメンバーに戻してしまい追放が伝わらない)。
+                try
+                {
+                    var chatManager = SingletonMonoBehaviour<PhotonChatManager>.Instance;
+                    if (chatManager != null && chatManager.chatClient != null && chatManager.chatClient.CanChat)
+                    {
+                        string[] banishMsg = new string[3] { "BanishGuild", _userID, _guildName };
+                        chatManager.chatClient.SendPrivateMessage(_userID, banishMsg);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.LogWarning("[Guild/Online] BanishGuild 通知失敗: " + ex.Message);
+                }
 
                 SingletonMonoBehaviour<MenuScreenManager>.Instance.CloseGuildCard();
                 var list = new List<string> { _userID };
