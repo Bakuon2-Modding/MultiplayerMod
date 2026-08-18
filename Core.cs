@@ -75,6 +75,8 @@ namespace PrivateServerMod
             GuildSync.Register();
             HomeSync.Register();
             MailSync.Register();
+            // ステアゲ途中参加のステート同期 (EV 189/188)
+            LateJoinSync.Register();
             // アプリ終了時に保留中の既知プレイヤーキャッシュを確実に書き出す。
             Application.quitting += KnownPlayersStore.ForceFlush;
 
@@ -82,6 +84,8 @@ namespace PrivateServerMod
             var go = new GameObject("PrivateServerMod_UI");
             DontDestroyOnLoad(go);
             go.AddComponent<ConnectWindow>();
+            // ステアゲ遺跡マルチの途中参加 (配信/待機/UI) 常駐コンポーネント
+            go.AddComponent<LateJoinManager>();
 
             Logger.LogInfo($"[PrivateServerMod] v{PluginInfo.PLUGIN_VERSION} loaded");
         }

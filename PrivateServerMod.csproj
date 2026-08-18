@@ -51,6 +51,12 @@
       <Private>False</Private>
     </Reference>
 
+    <!-- TextAnchor（IMGUI ラベルの中央寄せ） -->
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>$(GamePath)\bakuon2_Data\Managed\UnityEngine.TextRenderingModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+
     <!-- JsonUtility -->
     <Reference Include="UnityEngine.JSONSerializeModule">
       <HintPath>$(GamePath)\bakuon2_Data\Managed\UnityEngine.JSONSerializeModule.dll</HintPath>
