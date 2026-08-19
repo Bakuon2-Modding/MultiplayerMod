@@ -20,6 +20,7 @@ namespace PrivateServerMod
         public string dungeonName = "";
         public int goalID;
         public int append;
+        public bool isBoss; // 現在フロアがボスフロアか (戦闘中の合流可否判定に使う)
         public int currentPlayers;
         public int maxPlayers;
         public string ownerPlayerName = "";
@@ -101,7 +102,7 @@ namespace PrivateServerMod
         // ---- RoomInfo 添字7 マーカー ("BKLJ1|k=v|k=v|...") ----
 
         internal static string BuildMarker(string passHash, int floor, int displayFloor, int stateIndex,
-            string sceneName, int seed, string dungeonName, int goalID, int append)
+            string sceneName, int seed, string dungeonName, int goalID, int append, bool isBoss)
         {
             var sb = new StringBuilder();
             sb.Append("BKLJ1");
@@ -114,6 +115,7 @@ namespace PrivateServerMod
             sb.Append("|dg=").Append(dungeonName ?? "");
             sb.Append("|g=").Append(goalID);
             sb.Append("|a=").Append(append);
+            sb.Append("|b=").Append(isBoss ? 1 : 0);
             return sb.ToString();
         }
 
@@ -138,6 +140,7 @@ namespace PrivateServerMod
                     case "dg": info.dungeonName = val; break;
                     case "g": int.TryParse(val, out info.goalID); break;
                     case "a": int.TryParse(val, out info.append); break;
+                    case "b": info.isBoss = val == "1"; break;
                 }
             }
             return true;

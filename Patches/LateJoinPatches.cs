@@ -133,12 +133,24 @@ namespace PrivateServerMod
                             LateJoinState.TryParseMarker(a[7], info);
                             info.lastSeenRealtime = Time.realtimeSinceStartup;
                             renew = true;
+                            if (LateJoinManager.Instance != null)
+                            {
+                                LateJoinManager.Instance.OnRoomListed(a[1]);
+                            }
                         }
-                        else if (a[6] != "Matching" && LateJoinState.Registry.ContainsKey(a[1]))
+                        else if (a[6] != "Matching")
                         {
-                            // 掲載取り下げ (リザルト/解散)
-                            LateJoinState.Registry.Remove(a[1]);
-                            renew = true;
+                            // 掲載取り下げ。スロット7が BKLJPAUSE ならリザルト突入 (続行の可能性
+                            // あり、待機継続)、それ以外は解散 (待機を即時解除)。
+                            if (LateJoinState.Registry.ContainsKey(a[1]))
+                            {
+                                LateJoinState.Registry.Remove(a[1]);
+                                renew = true;
+                            }
+                            if (LateJoinManager.Instance != null)
+                            {
+                                LateJoinManager.Instance.OnRoomRemoved(a[1], a[7] == "BKLJPAUSE");
+                            }
                         }
                     }
                     else if (a[0] == "BKLJGO")
@@ -193,16 +205,18 @@ namespace PrivateServerMod
                     return false;
                 }
                 if (LateJoinManager.Instance == null) return false;
-                if (info.currentPlayers >= info.maxPlayers)
+                if (LateJoinManager.Instance.IsWaitingFor(info.roomNameFull))
                 {
-                    gm.ShowSystemMessage("現在満員です。部屋主が /limit で枠を増やす(または誰かが抜ける)と合流できます");
+                    // 待機中の部屋をもう一度選んだ → 待機解除
+                    LateJoinManager.Instance.CancelWaitingByUser();
+                    return false;
                 }
                 if (!string.IsNullOrEmpty(info.passHash))
                 {
                     LateJoinManager.Instance.OpenPasswordPrompt(info);
                     return false;
                 }
-                LateJoinManager.Instance.StartWaiting(info);
+                LateJoinManager.Instance.BeginJoinOrWait(info);
                 return false;
             }
             catch (Exception ex)
@@ -328,6 +342,8 @@ namespace PrivateServerMod
                     {
                         LateJoinManager.Instance.NotifyJoinedSuteage();
                         LateJoinManager.Instance.BeginStateSync();
+                        // 旧バージョンMODのメンバーが残したキャッシュ由来の亡霊アバター対策
+                        LateJoinManager.Instance.BeginGhostSweep();
                     }
                 }
 
@@ -341,6 +357,46 @@ namespace PrivateServerMod
             catch (Exception ex)
             {
                 LogHelper.LogError("[LateJoin] Start postfix failed: " + ex);
+            }
+        }
+    }
+
+    // ── ⑦ フロア遷移時に自分の生成物を一括ネットワーク破棄する (残骸対策) ──
+    // バニラのフロア遷移ではプレイヤー生成物 (アバター・投げた/設置した爆弾・
+    // ドロップコイン等の PhotonNetwork.Instantiate 産) がシーンロードのローカル破棄で
+    // 消えるだけで、PhotonView.OnDestroy はサーバーのルームイベントキャッシュを
+    // 掃除しない (生成イベント+バッファ済みRPCが残留する)。
+    // 全員同時にシーンを切り替える通常プレイでは無害だが、途中参加者は入室時に
+    // キャッシュを全再生するため「過去フロアの亡霊アバター」や「置き去りの爆弾/
+    // コイン」が現在のフロアに出現してしまう。
+    // → ステアゲのシーン切替直前 (フェード完了後・キュー停止前) に、自分が生成した
+    //   全オブジェクトを PhotonNetwork.DestroyPlayerObjects で正規破棄する。
+    //   キャッシュから自分の生成イベントとバッファRPCがすべて除去され、全員が
+    //   これを行うことでキャッシュは常に「現在フロアの生成物のみ」に保たれる。
+    //   (master の InstantiateSceneObject 産のモブは対象外だが、フロアクリア時に
+    //    全滅→死亡時の PhotonNetwork.Destroy で掃除される)
+    //   直後の OnlineRoomController.CreatePlayerPrefab は myPlayerObject が null なら
+    //   破棄をスキップして新規生成するだけなので、バニラのフローはそのまま成立する。
+    [HarmonyPatch(typeof(PUNController), "LoadScene")]
+    public static class PUNController_LoadScene_LateJoin_Patch
+    {
+        static void Prefix(PUNController __instance)
+        {
+            try
+            {
+                if (!OnlineMode.IsActive) return;
+                if (!PhotonNetwork.inRoom) return;
+                string target = __instance.loadSceneName;
+                if (string.IsNullOrEmpty(target) || !target.StartsWith("Suteage_")) return;
+                GameManager gm = SingletonMonoBehaviour<GameManager>.Instance;
+                if (gm == null) return;
+                PhotonNetwork.DestroyPlayerObjects(PhotonNetwork.player);
+                gm.myPlayerObject = null;
+                LogHelper.LogInfo("[LateJoin] シーン遷移前に自分の生成オブジェクトを一括ネットワーク破棄");
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[LateJoin] LoadScene prefix failed: " + ex.Message);
             }
         }
     }

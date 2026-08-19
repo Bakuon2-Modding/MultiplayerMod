@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using BakuonOfflinePatch;
 using MBakuon;
 using UnityEngine;
@@ -28,7 +29,12 @@ namespace PrivateServerMod
 
         private const float BroadcastIntervalSec = 10f;
         private const float RegistryLostTimeoutSec = 90f;
+        private const float ResultPauseTimeoutSec = 300f; // リザルト中は長めに待つ (雑談等で伸びる)
         private const float JoinInFlightTimeoutSec = 45f;
+        private const string NotePausedAtResult = "リザルト中のため待機します。メンバーが「更に奥へ」で続行すると自動で合流します";
+        private const string NoteFullRoom = "満室のため待機します。部屋主が /limit で枠を増やす(または誰かが抜ける)と自動で合流します";
+        private const string NoteResultTransition = "リザルトへ移行中のため待機します";
+        private const string NoteUnsafePlace = "今いる場所からは合流できません。ホーム等に戻ると自動で合流します";
         private const int WindowIdStart = 98770;
         private const int WindowIdPassword = 98771;
 
@@ -45,10 +51,15 @@ namespace PrivateServerMod
         private float joinInFlightSince;
         private float waitingLastSeen;
         private string waitingNote = "";
+        private bool pausedAtResult; // 待機対象がリザルト中 (掲載一時取り下げ) か
 
         internal bool JoinInFlight { get { return joinInFlight; } }
 
         // ---- UI ----
+        // ダイアログはゲーム内uGUI流用版 (yesNoDialog複製+チャット入力欄複製)。
+        // 構築に失敗した場合のみ従来の IMGUI (OnGUI) にフォールバックする。
+        // 待機状況の表示はシステムメッセージのみ (オーバーレイは廃止・2026-08-19)。
+        private readonly LateJoinUi ui = new LateJoinUi();
         private bool startDialogVisible;
         private bool startDialogAllow = true;
         private string startDialogPass = "";
@@ -76,6 +87,7 @@ namespace PrivateServerMod
         {
             // マッチングルームを離れたら開始ダイアログは閉じる
             startDialogVisible = false;
+            ui.HideAll(); // 待機オーバーレイは待機継続中なら次の Update で再表示される
             if (to.name.Contains("Title"))
             {
                 // タイトルへ戻った = 切断/終了。待機はすべて解除する。
@@ -97,12 +109,27 @@ namespace PrivateServerMod
                     LateJoinState.PendingActive = false;
                 }
                 broadcastActive = false;
+                ui.HideAll();
                 return;
             }
             float now = Time.realtimeSinceStartup;
             LateJoinState.PruneRegistry(now);
             UpdateMasterBroadcast();
             UpdateWaiting(now);
+        }
+
+        // 待機状況の通知はシステムメッセージ (チャット欄) のみで行う。
+        // waitingNote は「最後に通知した理由」の記録で、同じ理由を繰り返し
+        // 通知しないためのデデュープに使う (10秒毎の掲載更新でのスパム防止)。
+        private void SetWaitingNote(string note)
+        {
+            if (waitingNote == note) return;
+            waitingNote = note;
+            if (!string.IsNullOrEmpty(note))
+            {
+                GameManager gm = SingletonMonoBehaviour<GameManager>.Instance;
+                if (gm != null) gm.ShowSystemMessage(note);
+            }
         }
 
         // ================= master 側: プレイ中ルームの掲載維持 =================
@@ -122,12 +149,14 @@ namespace PrivateServerMod
                 int state = ctrl.currentStateIndex;
                 if (state == 5)
                 {
-                    // リザルト中は募集を取り下げる (IsOpen はバニラが閉じる)。
+                    // リザルト中は募集を一時取り下げる (IsOpen はバニラが閉じる)。
                     // 「更に奥へ」で次のフロアが始まれば Start 側から再開される。
-                    if (broadcastActive)
+                    // BKLJPAUSE マーカー付きで配信し、待機側は「解散」でなく「一時停止」と
+                    // 解釈して待機を継続する。broadcastActive は維持する (リザルトから
+                    // そのまま解散した場合の取り下げ配信を else 側で出せるように)。
+                    if (broadcastActive && lastStateIndex != 5)
                     {
-                        broadcastActive = false;
-                        PublishRoomInfo(ctrl, "");
+                        PublishRoomInfo(ctrl, "", resultPause: true);
                     }
                     lastStateIndex = state;
                     return;
@@ -170,7 +199,7 @@ namespace PrivateServerMod
         // バニラの MatchingRoomController.SendRoomInformation と同型の RoomInfo を配信する。
         // roomStatus="Matching" にすることでバニラのルーム一覧/参加ガードをそのまま通し、
         // 添字7 のマーカーで MOD 同士が「プレイ中の途中参加可ルーム」と識別する。
-        private void PublishRoomInfo(SuteageIsekiController ctrl, string status)
+        private void PublishRoomInfo(SuteageIsekiController ctrl, string status, bool resultPause = false)
         {
             try
             {
@@ -182,10 +211,11 @@ namespace PrivateServerMod
                 string baseGameName = (gm.matchingRoomData != null && !string.IsNullOrEmpty(gm.matchingRoomData.gameName))
                     ? gm.matchingRoomData.gameName : "ステアゲイル遺跡";
                 int dispFloor = ctrl.playerData.currentFloor + gm.appendSuteageFloor;
-                string marker = "";
+                string marker = resultPause ? "BKLJPAUSE" : "";
                 if (status == "Matching")
                 {
                     string passHash = (PhotonNetwork.room.customProperties[LateJoinState.PropPass] as string) ?? "";
+                    bool isBoss = ctrl.currentSuteageMapData != null && ctrl.currentSuteageMapData.isBoss;
                     marker = LateJoinState.BuildMarker(
                         passHash,
                         ctrl.playerData.currentFloor,
@@ -195,7 +225,8 @@ namespace PrivateServerMod
                         gm.currentSuteageSeed,
                         DungeonName(gm),
                         ctrl.playerData.currentSelectGoalID,
-                        gm.appendSuteageFloor);
+                        gm.appendSuteageFloor,
+                        isBoss);
                 }
                 string displayName = baseGameName + "(プレイ中:" + dispFloor + "階)"
                     + (string.IsNullOrEmpty(PhotonNetwork.room.customProperties[LateJoinState.PropPass] as string) ? "" : "【鍵】");
@@ -305,7 +336,7 @@ namespace PrivateServerMod
             {
                 joinInFlight = false;
                 LateJoinState.PendingActive = false;
-                waitingNote = "合流がタイムアウトしました。次のフロア開始を待ちます";
+                SetWaitingNote("合流がタイムアウトしました。次の機会に再試行します");
             }
             if (!waiting || joinInFlight) return;
 
@@ -314,24 +345,102 @@ namespace PrivateServerMod
             {
                 waitingLastSeen = info.lastSeenRealtime;
             }
-            if (now - waitingLastSeen > RegistryLostTimeoutSec)
+            // リザルト中 (一時取り下げ) は配信が止まるため、タイムアウトを長めにとる
+            float timeout = pausedAtResult ? ResultPauseTimeoutSec : RegistryLostTimeoutSec;
+            if (now - waitingLastSeen > timeout)
             {
                 CancelWaiting("ルームの情報が途絶えたため、途中参加の待機を解除しました");
             }
         }
 
-        internal void StartWaiting(LateJoinRoomInfo info)
+        // 待機対象ルームの通常掲載を受信した (プレイ中の定期配信、約10秒毎)。
+        // 満室/ボス戦/リザルトで待機していた場合の自動再試行トリガを兼ね、
+        // 待機理由の表示も最新の状況へ更新する (満室→ボス戦中 等の変化を反映)。
+        internal void OnRoomListed(string roomNameFull)
+        {
+            if (!waiting || roomNameFull != waitingRoomFull) return;
+            pausedAtResult = false; // 通常掲載がある = リザルトではない
+            if (joinInFlight) return;
+            LateJoinRoomInfo info;
+            if (!LateJoinState.Registry.TryGetValue(roomNameFull, out info)) return;
+            string reason = GetWaitReason(info);
+            if (reason != null)
+            {
+                SetWaitingNote(reason); // 理由が変わったときだけ通知される
+                return;
+            }
+            waitingNote = "";
+            TryJoinNow(info.roomNameFull, info.floor, info.goalID, info.append, info.seed, info.dungeonName);
+        }
+
+        // 待機対象ルームの掲載取り下げを受信した。
+        // isPause=true はリザルト突入 (続行の可能性あり) → 待機継続。
+        // isPause=false は解散 (メンバーが遺跡を離れた) → 即時キャンセル。
+        internal void OnRoomRemoved(string roomNameFull, bool isPause)
+        {
+            if (!waiting || joinInFlight) return;
+            if (roomNameFull != waitingRoomFull) return;
+            if (isPause)
+            {
+                pausedAtResult = true;
+                waitingLastSeen = Time.realtimeSinceStartup; // ここから長めのタイムアウトで待つ
+                SetWaitingNote(NotePausedAtResult);
+                LogHelper.LogInfo("[LateJoin] 待機対象がリザルト突入 → 続行を待ちます");
+            }
+            else
+            {
+                CancelWaiting("ルームが解散したため、途中参加の待機を解除しました");
+            }
+        }
+
+        // 今すぐ参加できるかを判定し、できない場合は待機理由 (オーバーレイ表示文) を返す。
+        //   合流可: 攻略中 (ボス戦含む)・扉前集合中など、プレイ中は常時
+        //   待機:   満室 / 全滅→リザルト移行中 / リザルト中
+        // ボス戦中も合流可: 多段変身は「次形態モブの InstantiateSceneObject」(キャッシュされる)
+        // で実装されており、途中入室でも現在形態が正しく再現されると確認済み
+        // (SuteageIsekiController.AppearBossMobFireDragon / isWaveBoss は常時シリアライズ)。
+        private static string GetWaitReason(LateJoinRoomInfo info)
+        {
+            if (info.stateIndex == 5) return NotePausedAtResult;
+            if (info.currentPlayers >= info.maxPlayers) return NoteFullRoom;
+            if (info.stateIndex == 3) return NoteResultTransition;
+            return null;
+        }
+
+        // ルーム一覧から選択された (パスワード確認済み)。
+        // 参加可能なら即時合流し、満室/ボス戦中/リザルト中なら待機して自動再試行する。
+        internal void BeginJoinOrWait(LateJoinRoomInfo info)
         {
             waiting = true;
             waitingRoomFull = info.roomNameFull;
             waitingLastSeen = Time.realtimeSinceStartup;
             waitingNote = "";
+            pausedAtResult = false;
             GameManager gm = SingletonMonoBehaviour<GameManager>.Instance;
-            if (gm != null)
+            LogHelper.LogInfo("[LateJoin] 参加要求: " + waitingRoomFull
+                + " (" + info.currentPlayers + "/" + info.maxPlayers
+                + " state=" + info.stateIndex + " boss=" + info.isBoss + ")");
+
+            string reason = GetWaitReason(info);
+            if (reason != null)
             {
-                gm.ShowSystemMessage("ステアゲイル遺跡への途中参加を予約しました。次のフロア開始時に自動で合流します");
+                pausedAtResult = (info.stateIndex == 5);
+                SetWaitingNote(reason);
+                if (gm != null) gm.ShowSystemMessage("(もう一度この部屋を選ぶと待機を解除できます)");
+                return;
             }
-            LogHelper.LogInfo("[LateJoin] 待機開始: " + waitingRoomFull);
+            TryJoinNow(info.roomNameFull, info.floor, info.goalID, info.append, info.seed, info.dungeonName);
+        }
+
+        // 待機中の対象ルームか (一覧から同じ部屋を再選択したときの解除判定に使う)
+        internal bool IsWaitingFor(string roomNameFull)
+        {
+            return waiting && !joinInFlight && waitingRoomFull == roomNameFull;
+        }
+
+        internal void CancelWaitingByUser()
+        {
+            CancelWaiting("途中参加の待機を解除しました");
         }
 
         private void CancelWaiting(string message)
@@ -340,6 +449,7 @@ namespace PrivateServerMod
             joinInFlight = false;
             LateJoinState.PendingActive = false;
             waitingNote = "";
+            pausedAtResult = false;
             if (!string.IsNullOrEmpty(message))
             {
                 GameManager gm = SingletonMonoBehaviour<GameManager>.Instance;
@@ -349,35 +459,46 @@ namespace PrivateServerMod
         }
 
         // "Server" チャンネルで BKLJGO (フロア開始シグナル) を受信したとき呼ばれる。
-        // 待機中の対象ルームなら、シード等をセットして入室を開始する。
+        // 待機中 (満室/リザルト等で即時合流できなかった) の対象ルームなら再試行する
+        // (満室なら Photon が弾き、OnJoinFailed が待機を継続させる)。
         internal void OnFloorStartSignal(string[] a)
         {
             if (!waiting || joinInFlight) return;
             if (a == null || a.Length < 8) return;
             if (a[1] != waitingRoomFull) return;
+            try
+            {
+                TryJoinNow(a[1], int.Parse(a[3]), int.Parse(a[4]), int.Parse(a[5]), int.Parse(a[6]), a[7]);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[LateJoin] OnFloorStartSignal failed: " + ex.Message);
+            }
+        }
+
+        // 対象ルームへの合流を即時に開始する。シーンロード後の初期化補正に使う値を添えるが、
+        // 入室後は OnJoinedRoom Postfix がルームプロパティの正値で上書きするため、
+        // ここに渡す値 (チャット配信由来) が多少古くても自己修復される。
+        private void TryJoinNow(string roomNameFull, int floor, int goal, int append, int seed, string dungeon)
+        {
+            if (joinInFlight) return;
 
             GameManager gm = SingletonMonoBehaviour<GameManager>.Instance;
             PUNController pun = SingletonMonoBehaviour<PUNController>.Instance;
             if (gm == null || pun == null) return;
 
             // バトル中・待合所・別の遺跡内などからの強制移動は避け、平和なシーンでのみ合流する。
-            // 見送っても待機は継続され、次のフロア開始シグナルで再試行される。
+            // 見送っても待機は継続され、定期配信/フロア開始シグナルで再試行される。
             string lvl = Application.loadedLevelName;
             bool safePlace = lvl.StartsWith("Home") || lvl.StartsWith("City_") || lvl.StartsWith("MMOField");
             if (!safePlace)
             {
-                waitingNote = "現在の場所からは合流できません。ホーム等に戻ると次のフロア開始時に合流します";
+                SetWaitingNote(NoteUnsafePlace);
                 return;
             }
 
             try
             {
-                int floor = int.Parse(a[3]);
-                int goal = int.Parse(a[4]);
-                int append = int.Parse(a[5]);
-                int seed = int.Parse(a[6]);
-                string dungeon = a[7];
-
                 // 切断からの復帰 (同じダンジョンの playerData が手元に残っている) なら
                 // 手持ちアイテムを温存し、抽選リストだけ現在のシードで再生成させる。
                 // これは本編の周回処理 (isForceInitializeSuteagePlayerData) と同じ仕組み。
@@ -408,9 +529,10 @@ namespace PrivateServerMod
                 joinInFlight = true;
                 joinInFlightSince = Time.realtimeSinceStartup;
                 waitingNote = "";
+                gm.ShowSystemMessage("ステアゲイル遺跡へ合流します");
 
-                string stripped = a[1].Replace(":" + gm.gameVersion, "");
-                LogHelper.LogInfo("[LateJoin] 合流開始: room=" + stripped + " scene=" + a[2]
+                string stripped = roomNameFull.Replace(":" + gm.gameVersion, "");
+                LogHelper.LogInfo("[LateJoin] 合流開始: room=" + stripped
                     + " floor=" + floor + " goal=" + goal + " append=" + append + " seed=" + seed);
                 // loadSceneName="" で入室 → バニラの復帰経路がルームプロパティ
                 // loadedLevelName から現在フロアのシーンをロードする
@@ -420,7 +542,7 @@ namespace PrivateServerMod
             {
                 joinInFlight = false;
                 LateJoinState.PendingActive = false;
-                LogHelper.LogError("[LateJoin] OnFloorStartSignal failed: " + ex);
+                LogHelper.LogError("[LateJoin] TryJoinNow failed: " + ex);
             }
         }
 
@@ -428,6 +550,7 @@ namespace PrivateServerMod
         internal void NotifyJoinedSuteage()
         {
             joinInFlight = false;
+            pausedAtResult = false;
             if (waiting)
             {
                 waiting = false;
@@ -446,13 +569,9 @@ namespace PrivateServerMod
             if (code == 32765 || code == 32764)
             {
                 // 満室 / 締切 → 待機は継続 (部屋主の /limit や次周回の再開で合流できる)
-                waitingNote = (code == 32765)
-                    ? "満室のため合流できませんでした。枠が空くのを待っています"
-                    : "締切状態のため合流できませんでした。次のフロア開始を待ちます";
-                if (gm != null && code == 32765)
-                {
-                    gm.ShowSystemMessage("満室のため合流できませんでした。部屋主が /limit で枠を増やすと次のフロアで合流できます");
-                }
+                SetWaitingNote(code == 32765
+                    ? "満室のため合流できませんでした。部屋主が /limit で枠を増やす(または誰かが抜ける)と自動で再試行します"
+                    : "締切状態のため合流できませんでした。自動で再試行します");
             }
             else
             {
@@ -466,6 +585,86 @@ namespace PrivateServerMod
         internal void BeginStateSync()
         {
             StartCoroutine(StateSyncCoroutine());
+        }
+
+        // ============ 亡霊アバターの掃除 (合流側の保険) ============
+        // 根本対策は LateJoinPatches ⑦ (各クライアントがシーン遷移前に自アバターを
+        // ネットワーク破棄してキャッシュを掃除する) だが、旧バージョン MOD のメンバーが
+        // 居るとキャッシュに過去フロアのアバター生成イベントが残り、途中参加者の
+        // 入室時再生で「名無しの亡霊」が湧く。ここでは合流側からローカル削除する。
+        //
+        // 判定: 名前未同期 (myUserID が空) のリモート Player で、同じ所有者の
+        // アバターが複数存在するもの。実プレイヤーの名前同期は入室直後の
+        // SyncPlayerInformationRPC で届くため、時間を置いて2回連続で該当した
+        // 場合のみ削除する (消し間違い防止)。フロア遷移を挟んだら中止
+        // (遷移で亡霊は消滅する上、viewID が再利用されて誤爆しうるため)。
+        internal void BeginGhostSweep()
+        {
+            StartCoroutine(GhostSweepCoroutine());
+        }
+
+        private IEnumerator GhostSweepCoroutine()
+        {
+            string sceneAtStart = Application.loadedLevelName;
+            yield return new WaitForSeconds(8f);
+            if (!OnlineMode.IsActive || Application.loadedLevelName != sceneAtStart) yield break;
+            var suspects = new List<int>();
+            CollectGhostSuspects(suspects);
+            if (suspects.Count == 0) yield break;
+            yield return new WaitForSeconds(6f);
+            if (!OnlineMode.IsActive || Application.loadedLevelName != sceneAtStart) yield break;
+            var confirmed = new List<int>();
+            CollectGhostSuspects(confirmed);
+            int removed = 0;
+            for (int i = 0; i < confirmed.Count; i++)
+            {
+                int viewId = confirmed[i];
+                if (!suspects.Contains(viewId)) continue;
+                PhotonView pv = PhotonView.Find(viewId);
+                if (pv == null || pv.gameObject == null) continue;
+                LogHelper.LogInfo("[LateJoin] 亡霊アバターを削除: view=" + viewId + " owner=" + pv.ownerId);
+                UnityEngine.Object.Destroy(pv.gameObject);
+                removed++;
+            }
+            if (removed > 0)
+            {
+                LogHelper.LogWarning("[LateJoin] 亡霊アバターを" + removed + "体掃除しました。"
+                    + "他のメンバーの MOD が旧バージョンの可能性があります (全員の更新を推奨)");
+            }
+        }
+
+        private static void CollectGhostSuspects(List<int> result)
+        {
+            result.Clear();
+            try
+            {
+                GameObject[] players = GameObject.FindGameObjectsWithTag("Player");
+                var countByOwner = new Dictionary<int, int>();
+                for (int i = 0; i < players.Length; i++)
+                {
+                    PhotonView pv = players[i].GetComponent<PhotonView>();
+                    if (pv == null || pv.isSceneView) continue;
+                    int c;
+                    countByOwner.TryGetValue(pv.ownerId, out c);
+                    countByOwner[pv.ownerId] = c + 1;
+                }
+                for (int i = 0; i < players.Length; i++)
+                {
+                    PhotonView pv = players[i].GetComponent<PhotonView>();
+                    FieldCharacterController fcc = players[i].GetComponent<FieldCharacterController>();
+                    if (pv == null || fcc == null) continue;
+                    if (pv.isMine || pv.isSceneView) continue;
+                    if (!string.IsNullOrEmpty(fcc.myUserID)) continue; // 名前同期済み = 本物
+                    int c;
+                    countByOwner.TryGetValue(pv.ownerId, out c);
+                    if (c < 2) continue; // 唯一のアバターは消さない (本物の同期遅延かもしれない)
+                    result.Add(pv.viewID);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[LateJoin] CollectGhostSuspects failed: " + ex.Message);
+            }
         }
 
         private IEnumerator StateSyncCoroutine()
@@ -492,6 +691,8 @@ namespace PrivateServerMod
 
         internal void OpenStartDialog()
         {
+            // ゲーム内uGUI版を優先。構築できない環境では IMGUI 版を出す。
+            if (ui.ShowStartDialog(ApplyStartSettingsAndGo, null)) return;
             startDialogAllow = true;
             startDialogPass = "";
             dialogRectInitialized = false;
@@ -500,11 +701,47 @@ namespace PrivateServerMod
 
         internal void OpenPasswordPrompt(LateJoinRoomInfo info)
         {
+            Func<string, bool> tryPassword = delegate (string input)
+            {
+                if (LateJoinState.Hash(input) == info.passHash)
+                {
+                    BeginJoinOrWait(info);
+                    return true;
+                }
+                return false;
+            };
+            string label = "部屋主: " + info.ownerPlayerName + " ／ 現在 " + info.displayFloor + "階";
+            if (ui.ShowPasswordDialog(label, tryPassword, null)) return;
             passDialogTarget = info;
             passDialogInput = "";
             passDialogError = "";
             dialogRectInitialized = false;
             passDialogVisible = true;
+        }
+
+        // 開始ダイアログ確定時の共通処理 (uGUI/IMGUI 共用)
+        private void ApplyStartSettingsAndGo(bool allow, string password)
+        {
+            try
+            {
+                LateJoinState.HostAllow = allow;
+                LateJoinState.HostPassHash = allow ? LateJoinState.Hash(password ?? "") : "";
+                MatchingRoomController mrc = SingletonMonoBehaviour<MatchingRoomController>.Instance;
+                if (mrc == null) return;
+                LateJoinState.StartConfirmed = true;
+                try
+                {
+                    mrc.GotoNextScene();
+                }
+                finally
+                {
+                    LateJoinState.StartConfirmed = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[LateJoin] ApplyStartSettingsAndGo failed: " + ex);
+            }
         }
 
         private void OnGUI()
@@ -515,8 +752,6 @@ namespace PrivateServerMod
             GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1f));
             float vw = Screen.width / scale;
             float vh = Screen.height / scale;
-
-            if (waiting || joinInFlight) DrawWaitingOverlay(vw);
 
             if (startDialogVisible || passDialogVisible)
             {
@@ -559,62 +794,6 @@ namespace PrivateServerMod
             }
         }
 
-        private void DrawWaitingOverlay(float vw)
-        {
-            const float w = 680f;
-            float x = (vw - w) / 2f;
-            float y = 64f;
-
-            LateJoinRoomInfo info;
-            LateJoinState.Registry.TryGetValue(waitingRoomFull, out info);
-
-            string line2;
-            if (joinInFlight)
-            {
-                line2 = "合流中…";
-            }
-            else if (info != null)
-            {
-                string stateText;
-                switch (info.stateIndex)
-                {
-                    case 4: stateText = "扉前に集合中"; break;
-                    case 3: stateText = "全滅…"; break;
-                    case 5: stateText = "リザルト中"; break;
-                    default: stateText = "攻略中"; break;
-                }
-                line2 = "部屋主: " + info.ownerPlayerName + " ／ 現在 " + info.displayFloor + "階 (" + stateText + ") "
-                    + info.currentPlayers + "/" + info.maxPlayers + "人";
-            }
-            else
-            {
-                line2 = "ルーム情報を待っています…";
-            }
-
-            var prevColor = GUI.color;
-            GUI.color = new Color(0f, 0f, 0f, 0.75f);
-            GUI.DrawTexture(new Rect(x, y, w, 108f), Texture2D.whiteTexture);
-            GUI.color = prevColor;
-
-            var style = new GUIStyle(GUI.skin.label);
-            style.alignment = TextAnchor.MiddleCenter;
-            style.fontSize = 20;
-            GUI.Label(new Rect(x, y + 6f, w, 26f), "【ステアゲイル遺跡 途中参加 待機中】", style);
-            style.fontSize = 16;
-            GUI.Label(new Rect(x, y + 34f, w, 22f), line2, style);
-            GUI.Label(new Rect(x, y + 56f, w, 22f),
-                string.IsNullOrEmpty(waitingNote) ? "現在のフロアがクリアされ、次のフロアが始まると自動で合流します" : waitingNote,
-                style);
-
-            if (!joinInFlight)
-            {
-                if (GUI.Button(new Rect(x + w / 2f - 70f, y + 80f, 140f, 24f), "待機をやめる"))
-                {
-                    CancelWaiting("途中参加の待機を解除しました");
-                }
-            }
-        }
-
         private void DrawStartDialog(int id)
         {
             GUILayout.Space(8);
@@ -645,26 +824,7 @@ namespace PrivateServerMod
 
         private void ConfirmStart()
         {
-            try
-            {
-                LateJoinState.HostAllow = startDialogAllow;
-                LateJoinState.HostPassHash = startDialogAllow ? LateJoinState.Hash(startDialogPass.Trim()) : "";
-                MatchingRoomController mrc = SingletonMonoBehaviour<MatchingRoomController>.Instance;
-                if (mrc == null) return;
-                LateJoinState.StartConfirmed = true;
-                try
-                {
-                    mrc.GotoNextScene();
-                }
-                finally
-                {
-                    LateJoinState.StartConfirmed = false;
-                }
-            }
-            catch (Exception ex)
-            {
-                LogHelper.LogError("[LateJoin] ConfirmStart failed: " + ex);
-            }
+            ApplyStartSettingsAndGo(startDialogAllow, startDialogPass.Trim());
         }
 
         private void DrawPasswordDialog(int id)
@@ -689,7 +849,7 @@ namespace PrivateServerMod
                 if (passDialogTarget != null && LateJoinState.Hash(passDialogInput.Trim()) == passDialogTarget.passHash)
                 {
                     passDialogVisible = false;
-                    StartWaiting(passDialogTarget);
+                    BeginJoinOrWait(passDialogTarget);
                 }
                 else
                 {
