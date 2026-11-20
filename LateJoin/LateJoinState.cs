@@ -49,10 +49,31 @@ namespace PrivateServerMod
         internal static bool PendingActive;
         internal static int PendingFloor;
         internal static int PendingGoalID;
+        // 抽選データを持たない新規合流 (切断復帰のアイテム温存ではない)。
+        // 周回中なら扉ID1側の敵リストを1周目の値へ復元する判定に使う。
+        internal static bool PendingFresh;
 
         // 観測した「プレイ中(途中参加可)」ルームのレジストリ (key = roomNameFull)
         internal static readonly Dictionary<string, LateJoinRoomInfo> Registry =
             new Dictionary<string, LateJoinRoomInfo>();
+
+        // ---- アイテム温存復帰の判定用: 手元の遺跡データを作ったルーム ----
+        // 復帰 (アイテム温存) は「同じルームへ戻る」場合に限る。ダンジョンマスタ名だけで
+        // 判定すると、別ルーム (例: バニラ遺跡 ⇔ Bakuon2Plus カスタムダンジョン。どちらも
+        // FirstDungeon) の手持ちを持ち込めてしまうため。アプリ再起動後の復帰にも使うので PlayerPrefs に保存。
+        private const string PrefLastRunRoom = "BkLJLastRunRoom";
+
+        internal static string LastRunRoom
+        {
+            get { return UnityEngine.PlayerPrefs.GetString(PrefLastRunRoom, ""); }
+        }
+
+        internal static void RecordRunRoom(string roomNameFull)
+        {
+            if (string.IsNullOrEmpty(roomNameFull) || roomNameFull == LastRunRoom) return;
+            UnityEngine.PlayerPrefs.SetString(PrefLastRunRoom, roomNameFull);
+            UnityEngine.PlayerPrefs.Save();
+        }
 
         internal static LateJoinRoomInfo FindByStrippedName(string strippedName, string gameVersion)
         {

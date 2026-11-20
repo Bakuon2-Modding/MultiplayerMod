@@ -507,7 +507,9 @@ namespace PrivateServerMod
                     && pd.playType == SuteagePlayerDataProperty.enumPlayType.MULTIPLAY
                     && pd.suteageDungeonMasterDataProperty != null
                     && !string.IsNullOrEmpty(dungeon)
-                    && dungeon.EndsWith(pd.suteageDungeonMasterDataProperty.name);
+                    && dungeon.EndsWith(pd.suteageDungeonMasterDataProperty.name)
+                    && LateJoinState.LastRunRoom == roomNameFull; // 同じルームへの復帰に限る
+                LateJoinState.PendingFresh = !keepItems;
                 if (keepItems)
                 {
                     gm.isForceInitializeSuteagePlayerData = true;

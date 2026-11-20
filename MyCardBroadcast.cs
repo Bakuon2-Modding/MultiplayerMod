@@ -151,6 +151,9 @@ namespace PrivateServerMod
                     ui.countryID = AsInt(p.CustomProperties, KEY_COUNTRY, 0);
                     ui.goodCount = 0;
                     ui.avaterUnitID = AsString(p.CustomProperties, KEY_AVATER_UNIT, "0");
+                    // 同室にいる = 今まさにオンライン。未設定のままだと default(DateTime)
+                    // (西暦0001年) となり、フレンド一覧が「最終ログイン 30日以上前」になる。
+                    ui.lastLoginDateTime = DateTime.Now;
 
                     string accCsv = AsString(p.CustomProperties, KEY_AVATER_ACC, "");
                     if (!string.IsNullOrEmpty(accCsv))

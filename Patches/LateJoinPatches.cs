@@ -282,6 +282,14 @@ namespace PrivateServerMod
                 pd.currentFloor = LateJoinState.PendingFloor;
                 pd.currentSelectGoalID = LateJoinState.PendingGoalID;
 
+                // 周回中の新規合流: 扉ID1側の敵リストを1周目の抽選値へ揃える (下記メソッド参照)
+                GameManager gmLoop = SingletonMonoBehaviour<GameManager>.Instance;
+                if (LateJoinState.PendingFresh && gmLoop != null && gmLoop.appendSuteageFloor > 0)
+                {
+                    LateJoinState.PendingFresh = false;
+                    RestoreFirstLoopRoute2Waves(pd, gmLoop);
+                }
+
                 // 周回中 (appendSuteageFloor != 0) はバニラが初期装備を生成しないため、
                 // 新規合流者は stockSuteageWeapon[0] 参照 (RenewParamater 等) で落ちる。
                 // アイテム温存合流 (復帰) の場合は既に持っているのでスキップされる。
@@ -304,6 +312,104 @@ namespace PrivateServerMod
             {
                 LogHelper.LogError("[LateJoin] Initialize postfix failed: " + ex);
             }
+        }
+
+        // 本編の周回は InitializeSuteagePlayerData 冒頭の Clear 漏れにより、
+        // suteageWaveDataList_2 (扉ID1側の敵/ボス) が1周目の値のまま残る
+        // (プレイヤーが1周目を記録して2周目以降の戦略を立てる、遺跡のゲーム性の核。直さない)。
+        // 周回中に新規合流した人は1周目のデータを持たず「今の周回の抽選値」になるため、
+        // その人に master が移ると扉ID1側で1周目と違うボスが出てしまう。
+        // マルチの敵抽選はフロアごとに InitState(seed+床番号) から決定的なので、
+        // 1周目のシードを逆算して同じ手順で再現し、元からいる人と完全一致させる。
+        //   周回時: append += 周長 (クリア時の currentFloor), seed += append
+        //   → n 周済みなら seed1 = seedNow - 周長 * n(n+1)/2   (int は本編同様ラップ)
+        private static void RestoreFirstLoopRoute2Waves(SuteagePlayerDataProperty pd, GameManager gm)
+        {
+            try
+            {
+                if (pd.playType != SuteagePlayerDataProperty.enumPlayType.MULTIPLAY) return;
+                SuteageDungeonMasterDataProperty master = pd.suteageDungeonMasterDataProperty;
+                if (master == null || master.suteageDungeonFloorMasterDataList == null) return;
+                List<SuteageDungeonFloorMasterData> floors = master.suteageDungeonFloorMasterDataList;
+                int loopLen = floors.Count - 1; // 最終床 (ゴール) の番号 = 1周で足される階数
+                int append = gm.appendSuteageFloor;
+                if (loopLen <= 0 || append % loopLen != 0)
+                {
+                    LogHelper.LogWarning("[LateJoin] 1周目の敵リスト復元を中止: 周長を特定できない (append="
+                        + append + " floors=" + floors.Count + ")");
+                    return;
+                }
+                if (pd.suteageWaveDataList_2.Count != floors.Count || pd.suteageMobSetPropertyList_2.Count != floors.Count)
+                {
+                    LogHelper.LogWarning("[LateJoin] 1周目の敵リスト復元を中止: 抽選リストの件数が想定外 ("
+                        + pd.suteageWaveDataList_2.Count + "/" + floors.Count + ")");
+                    return;
+                }
+                int n = append / loopLen;
+                int seed1 = unchecked(gm.currentSuteageSeed - loopLen * (n * (n + 1) / 2));
+
+                UnityEngine.Random.State saved = UnityEngine.Random.state;
+                int changed = 0;
+                try
+                {
+                    for (int num = 0; num < floors.Count; num++)
+                    {
+                        // 以下、本編 InitializeSuteagePlayerData のマルチ時の乱数消費順を忠実に再現
+                        UnityEngine.Random.InitState(unchecked(seed1 + num));
+                        SuteageFloorDataProperty fp = floors[num].suteageFloorDataProperty;
+                        bool rare1 = RollMap(gm, fp);
+                        bool rare2 = RollMap(gm, fp);
+                        List<SuteageMobSetList> list3 = rare1 ? fp.suteageRareMobSetList : fp.suteageMobSetList;
+                        List<SuteageMobSetList> list4 = rare2 ? fp.suteageRareMobSetList : fp.suteageMobSetList;
+                        if (list3.Count > 0) RollMobSet(gm, list3); // 扉ID0側 (乱数消費のみ)
+                        if (list4.Count > 0)
+                        {
+                            SuteageMobSetProperty set = list4[RollMobSet(gm, list4)].suteageMobSetProperty;
+                            SuteageWaveData wave = new SuteageWaveData();
+                            wave.maximumExsistMobValue = set.maximumExsistMobValue;
+                            foreach (SuteageMobData m in set.suteageMobDataList) wave.suteageMobDataList.Add(m);
+                            if (pd.suteageMobSetPropertyList_2[num] != set) changed++;
+                            pd.suteageMobSetPropertyList_2[num] = set;
+                            pd.suteageWaveDataList_2[num] = wave;
+                        }
+                        else
+                        {
+                            pd.suteageMobSetPropertyList_2[num] = null;
+                            pd.suteageWaveDataList_2[num] = null;
+                        }
+                    }
+                }
+                finally
+                {
+                    UnityEngine.Random.state = saved;
+                }
+                LogHelper.LogInfo("[LateJoin] 周回中の合流: 扉ID1側の敵リストを1周目の抽選値へ復元 ("
+                    + n + "周済み, 差し替わった床=" + changed + ")");
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[LateJoin] 1周目の敵リスト復元に失敗: " + ex);
+            }
+        }
+
+        // マップ抽選 (セット抽選 + セット内の添字) の乱数を消費し、選ばれたマップの isRare を返す。
+        // マップセットが空の床は本編でも乱数を消費しないが、後段の .Last() が落ちるため来ない前提。
+        private static bool RollMap(GameManager gm, SuteageFloorDataProperty fp)
+        {
+            if (fp.suteageMapSetList.Count == 0) return false;
+            List<int> odds = new List<int>();
+            for (int i = 0; i < fp.suteageMapSetList.Count; i++) odds.Add(fp.suteageMapSetList[i].odds);
+            int idx = gm.GetRandomIndex(odds, false, 0);
+            SuteageMapSetProperty set = fp.suteageMapSetList[idx].suteageMapSetProperty;
+            int mapIdx = UnityEngine.Random.Range(0, set.suteageMapDataList.Count);
+            return set.suteageMapDataList[mapIdx].isRare;
+        }
+
+        private static int RollMobSet(GameManager gm, List<SuteageMobSetList> list)
+        {
+            List<int> odds = new List<int>();
+            for (int i = 0; i < list.Count; i++) odds.Add(list[i].odds);
+            return gm.GetRandomIndex(odds, false, 0);
         }
 
         // バニラ InitializeSuteagePlayerData 末尾 (appendSuteageFloor==0 分岐) の忠実移植
@@ -330,6 +436,9 @@ namespace PrivateServerMod
                 SuteagePlayerDataProperty pd = __instance.playerData;
                 if (pd == null || pd.playType != SuteagePlayerDataProperty.enumPlayType.MULTIPLAY) return;
                 GameManager gm = SingletonMonoBehaviour<GameManager>.Instance;
+
+                // 手元の遺跡データがどのルームのものかを記録 (切断復帰のアイテム温存判定用)
+                LateJoinState.RecordRunRoom(PhotonNetwork.room.Name);
 
                 // 合流者側の後始末 (合流直後の最初のフロアのみ)
                 if (LateJoinState.PendingActive)

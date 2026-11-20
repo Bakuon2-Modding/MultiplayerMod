@@ -134,6 +134,31 @@ namespace PrivateServerMod
     }
 
     // ==========================================
+    // フレンドの在席通知で疑似DBの観測時刻を更新
+    // ==========================================
+    // チャットの在席通知 (OnStatusUpdate) はルームをまたいで届くため、
+    // 同室にならなかったログインも「最後にオンラインを観測した時刻」として
+    // KnownPlayersStore に反映できる (フレンド一覧の最終ログイン表示の元値)。
+    // status==2 (オンライン) のときだけ更新する。status==0 (オフライン) は
+    // 購読直後にサーバーが押してくる過去状態の可能性があるため触らない。
+    [HarmonyPatch(typeof(PhotonChatManager), "OnStatusUpdate")]
+    public static class PhotonChatManager_OnStatusUpdate_LastSeen_Patch
+    {
+        static void Postfix(string user, int status)
+        {
+            if (!OnlineMode.IsActive) return;
+            try
+            {
+                if (status == 2) KnownPlayersStore.TouchLastSeen(user);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning($"[ChatFix] OnStatusUpdate LastSeen error: {ex.Message}");
+            }
+        }
+    }
+
+    // ==========================================
     // PhotonChatManager.Connect() を Photon Master 接続後まで遅延
     // ==========================================
     // PhotonChatManager.Update のタイマーは userID != "" になった瞬間に

@@ -61,9 +61,18 @@ namespace PrivateServerMod
                 lastRequestTime = now;
                 lastSyncMasterActor = master.ID;
 
+                // 自分のレジストリを要求に同梱 (piggyback)。同期が master→参加者の一方向だけだと、
+                // 参加者しか知らないギルド (単独プレイ中に作成された等) が部屋に永久に伝播しない。
+                // master 側は差分をマージし、変化したレコードを全員へ再配信して部屋全体を収束させる。
+                // ギルド数は少ない前提で 1 イベントにまとめる (数百件でも数十KB。Photon の上限 ~500KB に収まる)。
+                string payload = null;
+                List<string> mine = GuildStore.ExportAll();
+                if (mine.Count > 0) payload = string.Join("\n", mine.ToArray());
+
                 var opts = new RaiseEventOptions { TargetActors = new int[] { master.ID } };
-                PhotonNetwork.RaiseEvent(EV_GUILD_REQUEST, null, true, opts);
-                LogHelper.LogInfo("[GuildSync] requested guild registry from master actor=" + master.ID);
+                PhotonNetwork.RaiseEvent(EV_GUILD_REQUEST, payload, true, opts);
+                LogHelper.LogInfo("[GuildSync] requested guild registry from master actor=" + master.ID
+                    + " (piggyback " + mine.Count + " records)");
             }
             catch (Exception ex)
             {
@@ -93,7 +102,7 @@ namespace PrivateServerMod
             try
             {
                 if (code == EV_GUILD_UPSERT) HandleUpsert(content, senderId);
-                else if (code == EV_GUILD_REQUEST) HandleRequest(senderId);
+                else if (code == EV_GUILD_REQUEST) HandleRequest(content, senderId);
                 else if (code == EV_GUILD_CHUNK) HandleChunk(content);
             }
             catch (Exception ex)
@@ -102,9 +111,26 @@ namespace PrivateServerMod
             }
         }
 
-        private static void HandleRequest(int requesterActor)
+        private static void HandleRequest(object content, int requesterActor)
         {
             if (!PhotonNetwork.isMasterClient || requesterActor <= 0) return;
+
+            // 参加者が同梱してきたレジストリをマージし、新しかったレコードは全員へ再配信する
+            // (単一レコード検証 MergeJson とは異なり、自分が所属しないギルドのレコードを
+            //  正当に運搬しているケースなので送信者検証は掛けない。ticks LWW と未来値クランプで防御)。
+            string joined = content as string;
+            if (!string.IsNullOrEmpty(joined))
+            {
+                var changed = GuildStore.ImportEntries(joined.Split('\n'));
+                foreach (var rec in changed)
+                {
+                    GuildLocal.ApplyRecordToGM(rec);
+                    BroadcastUpsert(rec);
+                }
+                if (changed.Count > 0)
+                    LogHelper.LogInfo("[GuildSync] 参加者レジストリから " + changed.Count + " 件取り込み → 再配信");
+            }
+
             // master のヒッチを避けるためチャンクごとにフレーム分散する。
             CoroutineRunner.Instance.StartCoroutine(SendGuildRegistryCoroutine(requesterActor));
         }

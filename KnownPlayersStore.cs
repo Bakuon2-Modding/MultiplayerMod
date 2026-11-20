@@ -46,6 +46,16 @@ namespace PrivateServerMod
         // 上限件数に収める (ExportNewestRecords の転送上限と同じ値)。
         private const int MaxRecords = 2000;
 
+        // lastSeenTicks はフレンド一覧の「最終ログイン」表示の元値なので、カード内容が
+        // 不変でも観測のたびにメモリ上は必ず前進させる。ただしディスク書き込みまで
+        // 毎回行うと SweepRoom/カード再表示の連続 Upsert でディスクを叩くため、
+        // ticks だけの変化はこの間隔以上進んだときだけ dirty 化する。
+        private static readonly long TicksOnlyDirtyIntervalTicks = TimeSpan.FromMinutes(10).Ticks;
+
+        // ticks をメモリ上でのみ前進させた (dirty 化を間引いた) 状態かどうか。
+        // ForceFlush 時にこれが立っていれば全キャッシュを書き出して取りこぼしを防ぐ。
+        private static bool ticksAheadOfDisk = false;
+
         // map が上限を超えていたら lastSeenTicks の古い順に削除して収める。
         private static void PruneIfNeeded(Dictionary<string, KnownPlayerData> map)
         {
@@ -84,13 +94,22 @@ namespace PrivateServerMod
                 KnownPlayerData existing;
                 if (map.TryGetValue(ui.userID, out existing))
                 {
-                    // lastSeenTicks は毎回変わるので比較から除外 (内容が同じなら保存しない)。
-                    // SweepRoom やカード再表示で同じ内容が何度も来てもディスクを叩かないため。
+                    // lastSeenTicks は毎回変わるので内容比較から除外する。
                     long bump = fresh.lastSeenTicks;
                     fresh.lastSeenTicks = existing.lastSeenTicks;
                     if (JsonUtility.ToJson(existing) == JsonUtility.ToJson(fresh))
                     {
-                        return false; // 内容変化なし → 保存しない
+                        // 内容不変でも観測時刻は前進させる (「最終ログイン」表示の元値。
+                        // 更新しないとカード内容を変えないフレンドの最終ログインが凍結する)。
+                        // ディスク書き込みだけ間引く (取りこぼしは ForceFlush が拾う)。
+                        bool advanced = bump - existing.lastSeenTicks >= TicksOnlyDirtyIntervalTicks;
+                        if (bump > existing.lastSeenTicks)
+                        {
+                            existing.lastSeenTicks = bump;
+                            if (advanced) MarkDirtyAndMaybeFlush(SocialStore.GetCurrentNamespaceKey());
+                            else ticksAheadOfDisk = true;
+                        }
+                        return advanced;
                     }
                     fresh.lastSeenTicks = bump; // 内容が変わったので観測時刻を更新
                 }
@@ -172,6 +191,13 @@ namespace PrivateServerMod
         {
             try
             {
+                // ticks だけメモリ上で前進させて dirty 化を間引いた分があれば、
+                // ここで全キャッシュを dirty 扱いにして確実に書き出す。
+                if (ticksAheadOfDisk)
+                {
+                    foreach (var key in cache.Keys) dirtyKeys.Add(key);
+                    ticksAheadOfDisk = false;
+                }
                 Task chain;
                 lock (chainLock) { chain = writeChain; }
                 try { chain.Wait(3000); } catch { /* 書き込み側でログ済み */ }
@@ -286,6 +312,29 @@ namespace PrivateServerMod
                 }
             }
             sweepRunning = false;
+        }
+
+        // 「オンラインであること」だけ分かる観測経路 (チャット在席通知など、カード本体が
+        // 取れないもの) から、既知レコードの観測時刻を現在へ進める。未知の userID には
+        // カードを捏造できないので何もしない (同室になれば Upsert で作られる)。
+        internal static void TouchLastSeen(string userId)
+        {
+            if (string.IsNullOrEmpty(userId)) return;
+            try
+            {
+                KnownPlayerData d;
+                if (!CurrentMap().TryGetValue(userId, out d) || d == null) return;
+                long now = DateTime.UtcNow.Ticks;
+                if (now <= d.lastSeenTicks) return;
+                bool advanced = now - d.lastSeenTicks >= TicksOnlyDirtyIntervalTicks;
+                d.lastSeenTicks = now;
+                if (advanced) MarkDirtyAndMaybeFlush(SocialStore.GetCurrentNamespaceKey());
+                else ticksAheadOfDisk = true;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[KnownPlayersStore] TouchLastSeen(" + userId + ") failed: " + ex.Message);
+            }
         }
 
         // userID の最終既知カードを返す。無ければ null。
