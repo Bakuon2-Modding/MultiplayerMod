@@ -97,7 +97,10 @@ namespace PrivateServerMod
                 props[KEY_AVATER_ACC]  = string.Join(ACC_RECORD_SEP.ToString(), accClean.ToArray());
                 props[KEY_GUILD_NAME]  = gm.myGuildName ?? "";
                 props[KEY_COUNTRY]     = gm.myCountry;
-                props[KEY_PLAYER_NAME] = gm.playerName ?? "";
+                // 匿名モード中は匿名名だけを公開する (割り当て前なら空。本名を漏らさない)。
+                props[KEY_PLAYER_NAME] = AnonymousMode.IsActive
+                    ? (AnonymousMode.AssignedName ?? "")
+                    : (gm.playerName ?? "");
                 // 自分がフォローしているプレイヤーのリストを公開する。
                 // 他クライアントが「自分のフォロワー」を知る (= 誰が自分をフォローしているか)
                 // ためには、ルーム内の各プレイヤーの followList を走査して自分の userID が
@@ -180,7 +183,12 @@ namespace PrivateServerMod
 
                     // 観測したカードを疑似DB(read-replica)へ蓄積。
                     // 以後オフライン/別ルームでも最終既知カードを引けるようになる。
-                    KnownPlayersStore.Upsert(ui);
+                    // 匿名プレイヤーは記録しない (匿名名で本来の既知カードを上書きし、
+                    // 本名で検索できなくなる+匿名名がレジストリ同期で拡散するのを防ぐ)。
+                    object anon;
+                    bool isAnon = p.CustomProperties.TryGetValue("IsAnon", out anon)
+                        && anon is bool && (bool)anon;
+                    if (!isAnon) KnownPlayersStore.Upsert(ui);
 
                     return ui;
                 }

@@ -704,11 +704,23 @@ namespace PrivateServerMod
                     if (u.userID == _userID) u.playerName = _changedPlayerName;
                 }
 
-                PhotonNetwork.playerName = _changedPlayerName;
+                // PhotonNetwork.playerName (= NickName) は書き換えない。
+                // マルチでは NickName == userID が他クライアントの逆引き (MyCardBroadcast.
+                // TryReadFor / フォロワー逆引き等) の前提で、名前で上書きすると次のマスター
+                // 接続まで自分のカードが誰からも読めなくなる (名前検索にも出ない)。
                 OfflineSaveDataManager.SavePlayerName(_changedPlayerName);
 
+                // 完了デリゲート (NpcNameChangeController) が gm.playerName を新しい名前にする
                 MyCardLocal.RunFinishedDelegate(__instance, true);
                 MyCardLocal.SetIsBusyFalse(__instance);
+
+                // 新しい名前を同室者へ配信 (BkPnm)。以前は再配信しておらず、
+                // 次セッションまで旧名のまま疑似DBに記録され新しい名前で検索できなかった。
+                if (_userID == gm.userID)
+                {
+                    if (!AnonymousMode.IsActive) gm.playerName = _changedPlayerName;
+                    MyCardBroadcast.PublishSelf(gm);
+                }
                 return false;
             }
             catch (Exception ex)

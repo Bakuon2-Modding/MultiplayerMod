@@ -53,7 +53,15 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // OnJoinedRoom: 初回参加時に SocialStore → GameManager
+    // OnJoinedRoom: 初回参加時に SocialStore → GameManager、
+    // 毎回の入室でカード公開・疑似DB取り込み・レジストリ同期
+    //
+    // 2026-11-22 修正: 以前は全処理が LoadedThisSession ガードの内側にあり、
+    // セッション最初のルームでしか SweepRoom/RegistrySync が走らなかった。
+    // エリア移動 (= 別 Photon ルーム) 先で会った相手が疑似DBに入らず、
+    // プレイヤー名検索で「存在するはずのプレイヤー」が見つからない原因になっていた。
+    // 各 RequestOnJoin は「同一 master へ 30 秒以内に再要求しない」スロットル付きで
+    // 入室ごとに呼ぶ前提の設計。
     // ==========================================
     [HarmonyPatch(typeof(PUNController), "OnJoinedRoom")]
     public static class PUNController_OnJoinedRoom_Friend_Patch
@@ -61,15 +69,27 @@ namespace PrivateServerMod
         static void Postfix()
         {
             if (!OnlineMode.IsActive) return;
-            if (FriendSync.LoadedThisSession) return;
 
             var gm = SingletonMonoBehaviour<GameManager>.Instance;
             if (gm == null) return;
 
+            if (!FriendSync.LoadedThisSession)
+            {
+                try
+                {
+                    FriendSync.LoadFromStore(gm);
+                    FriendSync.LoadedThisSession = true;
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.LogError("[FriendSync] LoadFromStore failed: " + ex);
+                }
+            }
+
             try
             {
-                FriendSync.LoadFromStore(gm);
-                FriendSync.LoadedThisSession = true;
+                // 後から入室してきた相手・カード更新を拾う常駐オブジェクト
+                KnownPlayersObserver.Ensure();
 
                 // 自分の MyCard を Photon に公開（他クライアントがタップで読めるように）
                 MyCardBroadcast.PublishSelf(gm);
@@ -86,7 +106,7 @@ namespace PrivateServerMod
             }
             catch (Exception ex)
             {
-                LogHelper.LogError("[FriendSync] LoadFromStore failed: " + ex);
+                LogHelper.LogError("[FriendSync] OnJoinedRoom sync failed: " + ex);
             }
         }
     }
