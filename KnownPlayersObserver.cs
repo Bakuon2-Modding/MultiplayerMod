@@ -30,13 +30,30 @@ namespace PrivateServerMod
         private void OnPhotonPlayerConnected(PhotonPlayer newPlayer)
         {
             Observe(newPlayer);
+            if (OnlineMode.IsActive) HomeSync.OnPlayerConnected(newPlayer); // 自分の家への訪問者へ内装を渡す
         }
 
         // 引数は [PhotonPlayer, Hashtable(変更されたプロパティ)]
         private void OnPhotonPlayerPropertiesChanged(object[] playerAndUpdatedProps)
         {
             if (playerAndUpdatedProps == null || playerAndUpdatedProps.Length < 1) return;
+            // 要約の指紋 (BkDig) だけの更新ならカードは変わっていない
+            var changed = playerAndUpdatedProps.Length > 1 ? playerAndUpdatedProps[1] as ExitGames.Client.Photon.Hashtable : null;
+            if (changed != null && changed.Count == 1 && changed.ContainsKey(ReplicaSync.PropDigest)) return;
             Observe(playerAndUpdatedProps[0] as PhotonPlayer);
+        }
+
+        // 同期相手が退室したら、その相手との同期を打ち切る
+        private void OnPhotonPlayerDisconnected(PhotonPlayer otherPlayer)
+        {
+            try
+            {
+                if (otherPlayer != null) ReplicaSync.OnPlayerLeft(otherPlayer.ID);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[KnownPlayersObserver] player left handling failed: " + ex.Message);
+            }
         }
 
         private static void Observe(PhotonPlayer p)

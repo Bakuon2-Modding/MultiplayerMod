@@ -391,23 +391,70 @@ namespace PrivateServerMod
     // GetUserInformation_FromUserName: playerName 検索
     //
     // 入力 (_list / _originalList) は playerName のリスト (検索クエリ)。userID ではない。
-    // 同一ルーム内のプレイヤーで KEY_PLAYER_NAME が完全一致する者だけをヒットさせ、
+    // 同室のプレイヤー (最新) と複製 (ソーシャル同期 v2) から完全一致する者をヒットさせ、
     // userInformationList に追加して isSuccess=true で返す。
     // 1 件もマッチしなければ isSuccess=false を返し、ゲーム本体が
     // 「存在しないプレイヤー名です」を表示する。
     //
-    // 制約: 別ルーム / オフラインのプレイヤーは検索できない (Photon の playerList が
-    // 同一ルームのみだから)。これは Multiplayer モードの本質的制限。
+    // 同期中 (設計書 5.8): 「同期中です…」を出して最大 15 秒待ってから検索する。
+    // 終わらなければその時点の結果に注記を添え、同期が終わったら自動で検索し直す (SocialV2)。
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "GetUserInformation_FromUserName")]
     public static class NCMBManager_GetUserInformation_FromUserName_Online_Patch
     {
+        private const float MaxWaitSec = 15f;
+
         static bool Prefix(NCMBManager __instance, List<string> _list, List<string> _originalList)
         {
             if (!OnlineMode.IsActive) return true;
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                var del = gm.delegateOnGotUserInformation;
+                var queries = new List<string>(_originalList);
+                if (SocialV2.IsSyncing)
+                {
+                    gm.ShowSystemMessage("同期中です…");
+                    MyCardLocal.SetIsBusyFalse(__instance);
+                    CoroutineRunner.Instance.StartCoroutine(WaitThenSearch(queries, del));
+                    return false;
+                }
+                RunSearch(queries, del, false);
+                MyCardLocal.SetIsBusyFalse(__instance);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogError("[GetUserInformation_FromUserName/Online] " + ex);
+                return true;
+            }
+        }
+
+        private static System.Collections.IEnumerator WaitThenSearch(List<string> queries, GameManager.DelegateOnGotUserInformation del)
+        {
+            float until = Time.realtimeSinceStartup + MaxWaitSec;
+            while (SocialV2.IsSyncing && Time.realtimeSinceStartup < until) yield return null;
+            try { RunSearch(queries, del, SocialV2.IsSyncing); }
+            catch (Exception ex) { LogHelper.LogError("[GetUserInformation_FromUserName/Online] " + ex); }
+        }
+
+        private static void RunSearch(List<string> queries, GameManager.DelegateOnGotUserInformation del, bool incomplete)
+        {
+            var gm = SingletonMonoBehaviour<GameManager>.Instance;
+            bool anyFound = Search(gm, queries);
+            if (del != null) del(queries, anyFound);
+            // 待っている間に他の処理が別のデリゲートを設定していたら消さない
+            if (gm.delegateOnGotUserInformation == del) gm.initializeDelegate();
+            if (incomplete)
+            {
+                gm.ShowSystemMessage(SocialV2.SyncingNote);
+                SocialV2.SearchWasIncomplete = true;
+            }
+        }
+
+        private static bool Search(GameManager gm, List<string> _originalList)
+        {
+            {
                 bool anyFound = false;
 
                 foreach (string queryName in _originalList)
@@ -439,19 +486,7 @@ namespace PrivateServerMod
                         anyFound = true;
                     }
                 }
-
-                if (gm.delegateOnGotUserInformation != null)
-                {
-                    gm.delegateOnGotUserInformation(_originalList, anyFound);
-                }
-                gm.initializeDelegate();
-                MyCardLocal.SetIsBusyFalse(__instance);
-                return false;
-            }
-            catch (Exception ex)
-            {
-                LogHelper.LogError("[GetUserInformation_FromUserName/Online] " + ex);
-                return true;
+                return anyFound;
             }
         }
     }
@@ -667,7 +702,26 @@ namespace PrivateServerMod
                     return false;
                 }
 
-                // 重複チェックは Multiplayer 側で実現できないので即時 ChangePlayerName へ
+                // 重複チェック (ソーシャル同期 v2 の複製で確かめる。同期中は止める: 設計書 5.8)
+                string note;
+                if (!SocialV2.CanCheckUniqueness(out note))
+                {
+                    gm.ShowAlartWindow("", note);
+                    var fld = typeof(NCMBManager).GetField("delegateOnFinishedNetworkProcess",
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (fld != null) fld.SetValue(__instance, null);
+                    return false;
+                }
+                if (KnownPlayersStore.NameTakenByOther(_changedPlayerName, gm.userID))
+                {
+                    gm.ShowAlartWindow("", "その名前は登録済みのため使用できません");
+                    var fld = typeof(NCMBManager).GetField("delegateOnFinishedNetworkProcess",
+                        BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (fld != null) fld.SetValue(__instance, null);
+                    return false;
+                }
+                if (note != null) gm.ShowSystemMessage(note);
+
                 SingletonMonoBehaviour<NCMBManager>.Instance.ChangePlayerName(_userID, _changedPlayerName, _price);
                 return false;
             }

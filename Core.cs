@@ -70,15 +70,13 @@ namespace PrivateServerMod
             harmony = new Harmony(PluginInfo.PLUGIN_GUID);
             harmony.PatchAll();
 
-            // 疑似DBレジストリ同期の Photon イベント受信を登録。
-            RegistrySync.Register();
-            GuildSync.Register();
-            HomeSync.Register();
-            MailSync.Register();
+            // ソーシャル同期 v2 (カード・ギルド・手紙の複製と同期。EV 184/183)。
+            // 終了時の保存も内部で登録する。
+            SocialV2.Init();
             // ステアゲ途中参加のステート同期 (EV 189/188)
             LateJoinSync.Register();
-            // アプリ終了時に保留中の既知プレイヤーキャッシュを確実に書き出す。
-            Application.quitting += KnownPlayersStore.ForceFlush;
+            // 通信切断の診断ログ (BepInEx/PrivateServerMod_net.log)
+            NetDiag.Init();
 
             // タイトル画面に接続UIを表示するGameObjectを生成
             var go = new GameObject("PrivateServerMod_UI");
@@ -154,7 +152,7 @@ namespace PrivateServerMod
     {
         public const string PLUGIN_GUID = "com.bakuon.privateserver";
         public const string PLUGIN_NAME = "PrivateServerMod";
-        public const string PLUGIN_VERSION = "0.2.0";
+        public const string PLUGIN_VERSION = "0.3.0";
     }
 
     internal static class LogHelper

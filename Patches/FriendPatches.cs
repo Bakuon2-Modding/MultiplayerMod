@@ -91,18 +91,11 @@ namespace PrivateServerMod
                 // 後から入室してきた相手・カード更新を拾う常駐オブジェクト
                 KnownPlayersObserver.Ensure();
 
-                // 自分の MyCard を Photon に公開（他クライアントがタップで読めるように）
-                MyCardBroadcast.PublishSelf(gm);
+                // ソーシャル同期 v2: 自分のカード等を公開し、同室者と複製を突き合わせる
+                SocialV2.OnJoinedRoom(gm);
 
-                // 既にルームにいるプレイヤーのカードを疑似DBへ取り込む (パッシブ蓄積)。
+                // 既にルームにいるプレイヤーのカードを疑似DBへ取り込む (1フレーム最大10人)。
                 KnownPlayersStore.SweepRoom();
-
-                // master が蓄積したレジストリ全体を要求し、直接会っていない相手も取り込む。
-                RegistrySync.RequestOnJoin();
-                // 共有ギルドレジストリも master から同期する。
-                GuildSync.RequestOnJoin();
-                // 共有メールレジストリも master から同期する (不在中に届いた手紙の受信)。
-                MailSync.RequestOnJoin();
             }
             catch (Exception ex)
             {
@@ -122,11 +115,8 @@ namespace PrivateServerMod
         static void Postfix()
         {
             FriendSync.LoadedThisSession = false;
-            RegistrySync.ResetSession();
-            GuildSync.ResetSession();
-            MailSync.ResetSession();
-            // 切断時に保留中の既知プレイヤーキャッシュを確実に書き出す。
-            KnownPlayersStore.ForceFlush();
+            // 同期状態のリセットと、保留中の複製の書き出し
+            SocialV2.OnDisconnected();
         }
     }
 
@@ -293,6 +283,9 @@ namespace PrivateServerMod
                         if (!gm.followerList.Contains(uid))
                             gm.followerList.Add(uid);
                     }
+
+                    // 同期中は一覧が欠けている可能性を伝える (同期が終わったら自動で開き直す)
+                    if (SocialV2.IsSyncing) gm.ShowSystemMessage(SocialV2.SyncingNote);
                 }
 
                 var m = typeof(NCMBManager).GetMethod("RunDelegateOnFinishedNetworkProcess",

@@ -31,6 +31,7 @@ namespace PrivateServerMod
         private const string KEY_PLAYER_NAME    = "BkPnm";   // string  playerName (匿名でなければ本来の名前)
         private const string KEY_FOLLOW_LIST    = "BkFol";   // string  CSV joined userIDs this player follows
         private const string KEY_BLOCK_LIST     = "BkBlk";   // string  CSV joined userIDs this player blocks
+        private const string KEY_CARD_VERSION   = "BkVer";   // long    カードの版 (ソーシャル同期 v2。本人が書き換えるたびに増える)
 
         // avaterEquipAccessoryList の各要素は "slot,id,bone,x,y,z,rx,ry,rz,sx,sy,sz" の
         // 12 フィールド CSV。要素間を "," で連結すると境界が消えて MenuScreenManager.
@@ -65,52 +66,31 @@ namespace PrivateServerMod
                 if (gm == null) return;
                 if (PhotonNetwork.player == null) return;
 
-                var card = SocialStore.Current.myCard;
-                string avaterUnit = !string.IsNullOrEmpty(card.avaterUnitID)
-                    ? card.avaterUnitID
-                    : (gm.primaryUnitData != null
-                        ? ((int)gm.primaryUnitData.unitID).ToString()
-                        : "0");
+                // カードの中身は1か所 (BuildSelfCard) で作り、プレイヤープロパティと
+                // 複製 (ソーシャル同期 v2) の両方に同じ値を載せる (受け手が同じ符号化結果になるように)。
+                CardData card = BuildSelfCard(gm);
 
-                List<string> accList;
-                if (card.avaterEquipAccessoryList != null && card.avaterEquipAccessoryList.Count > 0)
-                {
-                    accList = card.avaterEquipAccessoryList;
-                }
-                else if (gm.primaryUnitData != null && gm.primaryUnitData.equipAccessoryList != null)
-                {
-                    accList = gm.primaryUnitData.equipAccessoryList;
-                }
-                else
-                {
-                    accList = new List<string>();
-                }
+                // 複製へ書く (内容が変わっていれば版が上がり、同室者へ即時配信される)。匿名中は書かない (0)
+                long version = SocialV2.WriteOwnCard(gm, card);
 
                 var props = new Hashtable();
-                props[KEY_SUB_NAME]    = card.subPlayerName ?? "";
-                props[KEY_COMMENT]     = card.comment ?? "";
-                props[KEY_TAP_WORD]    = card.tapWord ?? "";
-                props[KEY_TAP_EMOTION] = string.IsNullOrEmpty(card.tapEmotionID) ? "0" : card.tapEmotionID;
-                props[KEY_AVATER_UNIT] = avaterUnit;
+                props[KEY_SUB_NAME]    = card.subPlayerName;
+                props[KEY_COMMENT]     = card.comment;
+                props[KEY_TAP_WORD]    = card.tapWord;
+                props[KEY_TAP_EMOTION] = card.tapEmotionID;
+                props[KEY_AVATER_UNIT] = card.avaterUnitID;
                 // 各要素は 12 フィールド CSV。要素間はカンマではなくレコード区切りで連結する。
-                var accClean = SanitizeAccessoryList(accList);
-                props[KEY_AVATER_ACC]  = string.Join(ACC_RECORD_SEP.ToString(), accClean.ToArray());
-                props[KEY_GUILD_NAME]  = gm.myGuildName ?? "";
-                props[KEY_COUNTRY]     = gm.myCountry;
+                props[KEY_AVATER_ACC]  = string.Join(ACC_RECORD_SEP.ToString(), card.accessories.ToArray());
+                props[KEY_GUILD_NAME]  = card.guildName;
+                props[KEY_COUNTRY]     = card.countryID;
                 // 匿名モード中は匿名名だけを公開する (割り当て前なら空。本名を漏らさない)。
                 props[KEY_PLAYER_NAME] = AnonymousMode.IsActive
                     ? (AnonymousMode.AssignedName ?? "")
-                    : (gm.playerName ?? "");
-                // 自分がフォローしているプレイヤーのリストを公開する。
-                // 他クライアントが「自分のフォロワー」を知る (= 誰が自分をフォローしているか)
-                // ためには、ルーム内の各プレイヤーの followList を走査して自分の userID が
-                // 含まれているか調べる必要がある。
-                List<string> follows = gm.followList ?? new List<string>();
-                props[KEY_FOLLOW_LIST] = string.Join(",", follows.ToArray());
-                // 自分がブロックしているプレイヤーのリストも公開する。
-                // 他クライアントが「自分をブロックしている人 (blocker)」を逆引きするのに使う。
-                List<string> blocks = gm.blockList ?? new List<string>();
-                props[KEY_BLOCK_LIST] = string.Join(",", blocks.ToArray());
+                    : card.playerName;
+                // 自分がフォロー/ブロックしているプレイヤーのリスト (フォロワー・ブロッカーの逆引き用)
+                props[KEY_FOLLOW_LIST] = string.Join(",", card.follows.ToArray());
+                props[KEY_BLOCK_LIST] = string.Join(",", card.blocks.ToArray());
+                if (version > 0) props[KEY_CARD_VERSION] = version;
 
                 PhotonNetwork.player.SetCustomProperties(props);
             }
@@ -118,6 +98,22 @@ namespace PrivateServerMod
             {
                 LogHelper.LogWarning("[MyCardBroadcast] PublishSelf failed: " + ex.Message);
             }
+        }
+
+        // 自分のカードの中身 (SocialStore の編集内容 + GameManager)。匿名中でも本来の名前で作る
+        // (プロパティには匿名名を載せ、複製へは書かない)。
+        internal static CardData BuildSelfCard(GameManager gm)
+        {
+            UserInformation self = MyCardLocal.CreateSelfUserInformation(gm);
+            var card = CardData.FromUserInformation(self);
+            card.playerName = AnonymousMode.IsActive
+                ? (AnonymousMode.OriginalPlayerName ?? "")
+                : (gm.playerName ?? "");
+            card.guildName = gm.myGuildName ?? "";
+            card.countryID = gm.myCountry;
+            card.follows = new List<string>(gm.followList ?? new List<string>());
+            card.blocks = new List<string>(gm.blockList ?? new List<string>());
+            return card;
         }
 
         // userID (= PhotonPlayer.NickName) が示す他プレイヤーの CustomProperties から
@@ -188,7 +184,21 @@ namespace PrivateServerMod
                     object anon;
                     bool isAnon = p.CustomProperties.TryGetValue("IsAnon", out anon)
                         && anon is bool && (bool)anon;
-                    if (!isAnon) KnownPlayersStore.Upsert(ui);
+                    if (!isAnon)
+                    {
+                        object vo;
+                        long ver = 0;
+                        if (p.CustomProperties.TryGetValue(KEY_CARD_VERSION, out vo))
+                        {
+                            if (vo is long) ver = (long)vo;
+                            else if (vo is int) ver = (int)vo;
+                        }
+                        KnownPlayersStore.Upsert(ui, ver);
+                    }
+                    else
+                    {
+                        KnownPlayersStore.TouchLastSeen(userId);
+                    }
 
                     return ui;
                 }

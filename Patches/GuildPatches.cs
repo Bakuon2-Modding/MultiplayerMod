@@ -2,28 +2,25 @@ using System;
 using System.Collections.Generic;
 using BakuonOfflinePatch;
 using HarmonyLib;
-using UnityEngine;
 
 namespace PrivateServerMod
 {
     // ==========================================
-    // ギルド共有化パッチ群（Multiplayer モード）
+    // ギルド共有化パッチ群 (マルチプレイ中)
     // ==========================================
     //
     // OfflinePatch の GuildPatches は `if (!PhotonNetwork.offlineMode) return true;` でガードして
-    // いるため、Multiplayer 接続中 (offlineMode==false) は素通りして実 NCMB を叩いてしまう
-    // (= NCMB が無いので事実上機能しない)。
+    // いるため、マルチ接続中は素通りして実 NCMB を叩いてしまう (= 事実上機能しない)。
+    // 本パッチ群は OnlineMode.IsActive のとき NCMB 呼び出しをローカル処理に差し替え、
+    // ソーシャル同期 v2 の GuildStore (guild コレクション) で共有ギルドを実現する。
     //
-    // 本パッチ群は OnlineMode.IsActive == true のとき NCMB 呼び出しをローカル処理に差し替え、
-    // GuildStore (サーバー固有 JSON で永続化) + GuildSync (RaiseEvent でクライアント間同期) により
-    // プレイヤー間で共有されるギルドを実現する。
+    //  ・加入/脱退 = 自分のカードのギルド名を書き換えるだけ (メンバーはカードから導出)
+    //  ・説明/方針の編集・追放・解散・マスター譲渡 = ギルドマスターだけがギルドのレコードを書き換える
     //
     // OfflinePatch の Prefix より先に走らせるため [HarmonyPriority(Priority.High)] を付け、
-    // すべて return false で元メソッド (=NCMB) の実行を止める。例外時も return false にして
-    // 死んだ NCMB へフォールバックしない (isBusy はリセットする)。
+    // すべて return false で元メソッド (=NCMB) の実行を止める。
     //
-    // 承認制ギルド: SendJoinRequest は offline と同様に「直接加入」で扱う (非同期承認は master 常駐
-    // 前提で複雑なため省略)。GetJoinRequest/AgreeJoinRequest は OfflinePatch 側の常時 no-op に委ねる。
+    // 承認制ギルド: SendJoinRequest は「直接加入」で扱う (非同期承認は常駐サーバー前提のため省略)。
 
     internal static class GuildLocal
     {
@@ -50,45 +47,119 @@ namespace PrivateServerMod
             gm.guildInformationList.RemoveAll(g => g.guildName == name);
         }
 
-        // ネットワーク受信したギルドレコードを GameManager に反映する。
-        internal static void ApplyRecordToGM(GuildRecord rec)
+        // 自分の所属ギルドを変える (カードのギルド名 = メンバーシップ)。複製と同室者へ配る
+        internal static void SetMyGuild(GameManager gm, string guildName, bool isMaster)
+        {
+            gm.myGuildName = guildName ?? "";
+            gm.isGuildMaster = isMaster && !string.IsNullOrEmpty(guildName);
+            foreach (var ui in gm.userInformationList)
+                if (ui.userID == gm.userID) ui.guildName = gm.myGuildName;
+            if (gm.myPlayerObject != null)
+            {
+                var fc = gm.myPlayerObject.GetComponent<FieldCharacterController>();
+                if (fc != null) fc.myGuildName = gm.myGuildName;
+            }
+            MyCardBroadcast.PublishSelf(gm);
+        }
+
+        // 複製でギルドのレコードが変わったとき (自分の操作・受信の両方)
+        internal static void OnGuildRecordChanged(Rec rec)
         {
             var gm = SingletonMonoBehaviour<GameManager>.Instance;
             if (gm == null || rec == null) return;
-
-            if (rec.deleted)
+            try
             {
-                RemoveGuildInfoInGM(rec.guildName);
-                if (gm.myGuildName == rec.guildName)
+                if (rec.Deleted)
                 {
-                    gm.myGuildName = "";
-                    gm.isGuildMaster = false;
-                    if (gm.myPlayerObject != null)
+                    RemoveGuildInfoInGM(rec.Key);
+                    if (gm.myGuildName == rec.Key)
                     {
-                        var fc = gm.myPlayerObject.GetComponent<FieldCharacterController>();
-                        if (fc != null) fc.myGuildName = "";
+                        UnsubscribeGuildChatChannel(rec.Key);
+                        SetMyGuild(gm, "", false);
+                        gm.ShowSystemMessage("ギルド[" + rec.Key + "]は解散しました");
                     }
-                    UnsubscribeGuildChatChannel(rec.guildName);
+                    return;
                 }
-                return;
-            }
 
-            GuildInformation info = GuildStore.ToInfo(rec);
-
-            // 自己修復: 自分の所属ギルドのレコードなら、自分をメンバーに含め直し、
-            // マスターフラグを整合させる (同時更新で自分の加入が取りこぼされた場合の保険)。
-            if (!string.IsNullOrEmpty(gm.myGuildName) && gm.myGuildName == rec.guildName)
-            {
-                if (!info.guildMemberUserIDList.Contains(gm.userID))
+                if (gm.myGuildName == rec.Key)
                 {
-                    info.guildMemberUserIDList.Add(gm.userID);
-                    if (info.guildMemberCount < info.guildMemberUserIDList.Count)
-                        info.guildMemberCount = info.guildMemberUserIDList.Count;
+                    // 追放されていたら所属を外す (カードの版が上がるので、後で再加入すれば戻れる)
+                    var d = GuildData.Decode(rec.Payload);
+                    if (GuildStore.IsBanned(d, gm.userID, KnownPlayersStore.CardVersion(gm.userID)) && rec.Owner != gm.userID)
+                    {
+                        UnsubscribeGuildChatChannel(rec.Key);
+                        SetMyGuild(gm, "", false);
+                        RemoveGuildInfoInGM(rec.Key);
+                        gm.ShowSystemMessage("ギルド[" + rec.Key + "]から追放されました");
+                        return;
+                    }
+                    gm.isGuildMaster = rec.Owner == gm.userID;
                 }
-                gm.isGuildMaster = (info.guildMasterUserID == gm.userID);
-            }
 
-            UpsertGuildInfoInGM(info);
+                // gm に載っているギルドだけ表示を更新する (全ギルドを載せる必要はない)
+                foreach (var g in gm.guildInformationList)
+                {
+                    if (g.guildName == rec.Key) { UpsertGuildInfoInGM(GuildStore.ToInfo(rec)); break; }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[Guild/Online] ギルド変更の反映に失敗: " + ex.Message);
+            }
+        }
+
+        // マスターが抜けるギルドの後始末: 自分以外のメンバー (最終ログインが新しい人) へ譲る。
+        // 誰もいなければ、allowDissolve のときだけ解散する (false なら記録を残して後で決める)
+        internal static void HandOverOrDissolve(Rec rec, string myUserId, bool allowDissolve)
+        {
+            var members = GuildStore.Members(rec.Key, GuildData.Decode(rec.Payload));
+            string next = null;
+            DateTime best = DateTime.MinValue;
+            foreach (var uid in members)
+            {
+                if (uid == myUserId) continue;
+                var t = KnownPlayersStore.LastLogin(uid);
+                if (next == null || t > best) { next = uid; best = t; }
+            }
+            if (next != null)
+            {
+                var card = KnownPlayersStore.TryGet(next);
+                GuildStore.Transfer(rec.Key, myUserId, next, card != null ? card.playerName : "");
+                LogHelper.LogInfo("[Guild/Online] ギルド[" + rec.Key + "]のマスターを譲渡: " + next);
+            }
+            else if (allowDissolve)
+            {
+                GuildStore.Dissolve(rec.Key, myUserId);
+                LogHelper.LogInfo("[Guild/Online] ギルド[" + rec.Key + "]を解散 (他のメンバーなし)");
+            }
+            else
+            {
+                LogHelper.LogInfo("[Guild/Online] ギルド[" + rec.Key + "]の後始末を同期後に回します (他のメンバーが見当たらず、同期が未完了)");
+            }
+        }
+
+        // 同期が終わったとき: 「自分がマスターなのに、自分はもう所属していないギルド」の後始末をする
+        // (同期前に脱退して決められなかった分。メンバーがいれば譲り、いなければ解散)
+        internal static void SettleLeftGuilds()
+        {
+            try
+            {
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                if (gm == null || string.IsNullOrEmpty(gm.userID) || !ReplicaSync.EverSynced) return;
+                // 所属の判定は、複製に書いた自分のカード (入室時に書く) でも確かめる。
+                // 所属の読み込み前などで gm.myGuildName が空のまま、今いるギルドを手放してしまわないように
+                Rec myCard = ReplicaStore.Current.Get(Coll.Card, gm.userID);
+                if (myCard == null) return;
+                string cardGuild = CardData.TagGuild(myCard.Tag);
+                var mine = new List<Rec>();
+                foreach (var r in ReplicaStore.Current[Coll.Guild].All())
+                    if (!r.Deleted && r.Owner == gm.userID && r.Key != gm.myGuildName && r.Key != cardGuild) mine.Add(r);
+                foreach (var r in mine) HandOverOrDissolve(r, gm.userID, true);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.LogWarning("[Guild/Online] 脱退済みギルドの後始末に失敗: " + ex.Message);
+            }
         }
 
         internal static void SetIsBusyFalse(NCMBManager mgr) { MyCardLocal.SetIsBusyFalse(mgr); }
@@ -96,7 +167,6 @@ namespace PrivateServerMod
         // Photon Chat のギルドチャンネル購読。バニラは加入/作成の直後に Subscribe する
         // (NCMBManager.CreateGuild2/JoinGuild)。Prefix 差し替えでこれが抜けると
         // チャット再接続 (エリア移動) までギルドチャットが送信できない。
-        // 未接続時は何もしない (PhotonChatManager.OnConnected の自動購読に任せる)。
         internal static void SubscribeGuildChatChannel(string guildName)
         {
             try
@@ -117,8 +187,7 @@ namespace PrivateServerMod
             }
         }
 
-        // 脱退/追放/解散時のチャンネル購読解除 (バニラ NCMBManager.LeaveGuild /
-        // PhotonChatManager の "BanishGuild" 受信処理に相当)。
+        // 脱退/追放/解散時のチャンネル購読解除
         internal static void UnsubscribeGuildChatChannel(string guildName)
         {
             try
@@ -135,11 +204,17 @@ namespace PrivateServerMod
                 LogHelper.LogWarning("[Guild/Online] ギルドチャンネル購読解除失敗: " + ex.Message);
             }
         }
+
+        // 同期中は一覧が欠けている可能性を伝える
+        internal static void NoteIfSyncing(GameManager gm)
+        {
+            if (gm != null && SocialV2.IsSyncing) gm.ShowSystemMessage("同期中のため、まだ表示されていないギルド・メンバーがいる可能性があります");
+        }
     }
 
 
     // ==========================================
-    // CreateGuild
+    // CreateGuild: 名前の重複を確かめてから作る (同期中は止める。設計書 5.8)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "CreateGuild")]
     public static class NCMBManager_CreateGuild_Online_Patch
@@ -148,39 +223,38 @@ namespace PrivateServerMod
         static bool Prefix(NCMBManager __instance, string _guildName, string _policy, string _approval, string _comment)
         {
             if (!OnlineMode.IsActive) return true;
+            var gm = SingletonMonoBehaviour<GameManager>.Instance;
             try
             {
-                var gm = SingletonMonoBehaviour<GameManager>.Instance;
                 if (string.IsNullOrEmpty(_guildName))
                 {
                     gm.ShowSystemMessage("ギルド名が空です");
                     return false;
                 }
 
-                var guildInfo = new GuildInformation
+                string note;
+                if (!SocialV2.CanCheckUniqueness(out note))
                 {
-                    guildName = _guildName,
-                    guildLevel = "1",
-                    guildEXP = "0",
-                    guildPolicy = _policy,
-                    guildApproval = _approval,
-                    guildComment = _comment,
-                    guildMasterUserID = gm.userID,
-                    guildMasterName = gm.playerName,
-                    guildMemberCount = 1,
-                    guildMemberUserIDList = new List<string> { gm.userID }
-                };
+                    gm.ShowAlartWindow("", note);
+                    return false;
+                }
+                if (GuildStore.Exists(_guildName))
+                {
+                    gm.ShowAlartWindow("", "その名前のギルドは既に存在します");
+                    return false;
+                }
+                if (note != null) gm.ShowSystemMessage(note);
 
-                GuildLocal.UpsertGuildInfoInGM(guildInfo);
-                GuildSync.BroadcastUpsert(GuildStore.UpsertFromInfo(guildInfo));
+                if (GuildStore.Create(_guildName, _policy, _approval, _comment, gm.userID, gm.playerName) == null)
+                {
+                    gm.ShowAlartWindow("", "その名前のギルドは既に存在します");
+                    return false;
+                }
 
                 gm.ShowSystemMessage("ギルド[" + _guildName + "]を作成しました");
-                gm.myGuildName = _guildName;
-                gm.isGuildMaster = true;
+                GuildLocal.SetMyGuild(gm, _guildName, true);
                 GuildLocal.SubscribeGuildChatChannel(_guildName);
-
-                foreach (var ui in gm.userInformationList)
-                    if (ui.userID == gm.userID) ui.guildName = _guildName;
+                GuildLocal.UpsertGuildInfoInGM(GuildStore.GetInfo(_guildName));
 
                 if ((bool)SingletonMonoBehaviour<GuildScreenManager>.Instance)
                     SingletonMonoBehaviour<GuildScreenManager>.Instance.CloseRootMenu();
@@ -192,13 +266,6 @@ namespace PrivateServerMod
                 gm.GetGuildInformation(list);
 
                 gm.IncrementMissionAchievement(MissionData.enumMissionID.Once_JoinGuild, 1);
-
-                if (gm.myPlayerObject != null)
-                {
-                    var fc = gm.myPlayerObject.GetComponent<FieldCharacterController>();
-                    if (fc != null) fc.myGuildName = _guildName;
-                }
-
                 OfflineSaveDataManager.SaveAllData();
                 return false;
             }
@@ -213,7 +280,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // CreateGuild2: ギルド作成後の UserData 更新相当
+    // CreateGuild2: ギルド作成/加入後の所属反映
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "CreateGuild2")]
     public static class NCMBManager_CreateGuild2_Online_Patch
@@ -225,26 +292,8 @@ namespace PrivateServerMod
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
-                gm.myGuildName = _guildName;
-                gm.isGuildMaster = _isGuildMaster;
+                GuildLocal.SetMyGuild(gm, _guildName, _isGuildMaster);
                 GuildLocal.SubscribeGuildChatChannel(_guildName);
-
-                foreach (var ui in gm.userInformationList)
-                    if (ui.userID == gm.userID) ui.guildName = _guildName;
-
-                // ストアにギルドがあれば自分をメンバーに含めて共有
-                var rec = GuildStore.Get(_guildName);
-                if (rec != null)
-                {
-                    var info = GuildStore.ToInfo(rec);
-                    if (!info.guildMemberUserIDList.Contains(gm.userID))
-                    {
-                        info.guildMemberUserIDList.Add(gm.userID);
-                        info.guildMemberCount = info.guildMemberUserIDList.Count;
-                        GuildLocal.UpsertGuildInfoInGM(info);
-                        GuildSync.BroadcastUpsert(GuildStore.UpsertFromInfo(info));
-                    }
-                }
 
                 if ((bool)SingletonMonoBehaviour<GuildScreenManager>.Instance)
                     SingletonMonoBehaviour<GuildScreenManager>.Instance.CloseRootMenu();
@@ -256,13 +305,6 @@ namespace PrivateServerMod
                 gm.GetGuildInformation(list);
 
                 gm.IncrementMissionAchievement(MissionData.enumMissionID.Once_JoinGuild, 1);
-
-                if (gm.myPlayerObject != null)
-                {
-                    var fc = gm.myPlayerObject.GetComponent<FieldCharacterController>();
-                    if (fc != null) fc.myGuildName = _guildName;
-                }
-
                 return false;
             }
             catch (Exception ex)
@@ -292,14 +334,14 @@ namespace PrivateServerMod
                 foreach (string name in _list)
                 {
                     if (string.IsNullOrEmpty(name)) continue;
-                    var rec = GuildStore.Get(name);
-                    if (rec != null)
+                    var info = GuildStore.GetInfo(name);
+                    if (info != null)
                     {
-                        GuildLocal.UpsertGuildInfoInGM(GuildStore.ToInfo(rec));
+                        GuildLocal.UpsertGuildInfoInGM(info);
                     }
                     else
                     {
-                        // 共有ストアに無い → 最小ダミー (名前のみ) を補完
+                        // 共有ストアに無い (未同期) → 最小ダミー (名前のみ) を補完
                         GuildLocal.UpsertGuildInfoInGM(new GuildInformation
                         {
                             guildName = name,
@@ -308,9 +350,10 @@ namespace PrivateServerMod
                             guildPolicy = "自由",
                             guildApproval = "0",
                             guildComment = "",
-                            guildMasterUserID = gm.userID,
-                            guildMasterName = gm.playerName,
-                            guildMemberCount = 1
+                            guildMasterUserID = "",
+                            guildMasterName = "",
+                            guildMemberCount = 1,
+                            guildMemberUserIDList = new List<string>()
                         });
                     }
                 }
@@ -332,7 +375,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // GetGuildMember: 共有ストアのメンバーリストで埋めて表示
+    // GetGuildMember: メンバー (カードから導出) で埋めて表示
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "GetGuildMember")]
     public static class NCMBManager_GetGuildMember_Online_Patch
@@ -344,10 +387,11 @@ namespace PrivateServerMod
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
-                var rec = GuildStore.Get(_guildName);
-                if (rec != null) GuildLocal.UpsertGuildInfoInGM(GuildStore.ToInfo(rec));
+                var info = GuildStore.GetInfo(_guildName);
+                if (info != null) GuildLocal.UpsertGuildInfoInGM(info);
 
                 gm.ShowSystemMessage("ギルドメンバー取得成功");
+                GuildLocal.NoteIfSyncing(gm);
                 SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowGuildMemberList(_guildName);
                 GuildLocal.SetIsBusyFalse(__instance);
                 return false;
@@ -363,7 +407,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // JoinGuild: 自分をメンバーに追加して共有
+    // JoinGuild: 自分のカードのギルド名を書き換えるだけ (メンバーはカードから導出)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "JoinGuild")]
     public static class NCMBManager_JoinGuild_Online_Patch
@@ -375,7 +419,7 @@ namespace PrivateServerMod
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
-                var rec = GuildStore.Get(_guildName);
+                Rec rec = GuildStore.GetRec(_guildName);
                 if (rec == null)
                 {
                     gm.ShowSystemMessage("ギルドが見つかりません");
@@ -383,33 +427,22 @@ namespace PrivateServerMod
                     return false;
                 }
 
-                var info = GuildStore.ToInfo(rec);
-                if (!info.guildMemberUserIDList.Contains(_userID))
-                    info.guildMemberUserIDList.Add(_userID);
-                info.guildMemberCount = info.guildMemberUserIDList.Count;
-
-                GuildLocal.UpsertGuildInfoInGM(info);
-                GuildSync.BroadcastUpsert(GuildStore.UpsertFromInfo(info));
+                // 過去に追放されていた場合、カードの版を追放時刻より新しくして加入する
+                // (追放時刻はマスターの時計。自分の時計が遅れていても確実にメンバーへ戻れるように)
+                long banVer;
+                if (GuildData.Decode(rec.Payload).bans.TryGetValue(gm.userID, out banVer))
+                    SocialV2.MinOwnCardVersion = banVer + 1;
 
                 gm.ShowSystemMessage("ギルドに加入しました");
-                gm.myGuildName = _guildName;
-                gm.isGuildMaster = (info.guildMasterUserID == _userID);
+                GuildLocal.SetMyGuild(gm, _guildName, rec.Owner == _userID);
                 GuildLocal.SubscribeGuildChatChannel(_guildName);
-
-                foreach (var ui in gm.userInformationList)
-                    if (ui.userID == _userID) ui.guildName = _guildName;
+                GuildLocal.UpsertGuildInfoInGM(GuildStore.GetInfo(_guildName));
 
                 SingletonMonoBehaviour<MenuScreenManager>.Instance.CloseMyCardEditor();
 
                 var list = new List<string> { _userID };
                 gm.delegateOnGotUserInformation = SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowMyCardFront;
                 gm.GetUserInformation(list);
-
-                if (gm.myPlayerObject != null)
-                {
-                    var fc = gm.myPlayerObject.GetComponent<FieldCharacterController>();
-                    if (fc != null) fc.myGuildName = _guildName;
-                }
 
                 gm.IncrementMissionAchievement(MissionData.enumMissionID.Once_JoinGuild, 1);
                 OfflineSaveDataManager.SaveAllData();
@@ -427,7 +460,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // SendJoinRequest: Multiplayer では承認なしで直接加入 (offline と同じ扱い)
+    // SendJoinRequest: マルチでは承認なしで直接加入 (offline と同じ扱い)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "SendJoinRequest")]
     public static class NCMBManager_SendJoinRequest_Online_Patch
@@ -439,7 +472,6 @@ namespace PrivateServerMod
             if (!OnlineMode.IsActive) return true;
             try
             {
-                SingletonMonoBehaviour<GameManager>.Instance.ShowSystemMessage("ギルドに加入しました");
                 SingletonMonoBehaviour<NCMBManager>.Instance.JoinGuild(_userID, _guildName);
                 GuildLocal.SetIsBusyFalse(__instance);
                 return false;
@@ -455,7 +487,8 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // LeaveGuild: 自分を外して共有 (最後の1人なら削除、マスターなら委譲)
+    // LeaveGuild: 自分のカードからギルド名を外す。
+    // マスターが抜けるときは他のメンバーへ譲り、誰もいなければ解散する
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "LeaveGuild")]
     public static class NCMBManager_LeaveGuild_Online_Patch
@@ -467,35 +500,17 @@ namespace PrivateServerMod
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
-                var rec = GuildStore.Get(_guildName);
-                if (rec != null)
+                Rec rec = GuildStore.GetRec(_guildName);
+                if (rec != null && rec.Owner == _userID)
                 {
-                    var info = GuildStore.ToInfo(rec);
-                    info.guildMemberUserIDList.Remove(_userID);
-                    info.guildMemberCount = info.guildMemberUserIDList.Count;
-
-                    if (info.guildMemberUserIDList.Count == 0)
-                    {
-                        GuildSync.BroadcastUpsert(GuildStore.Tombstone(_guildName));
-                    }
-                    else
-                    {
-                        // マスターが抜けたら先頭メンバーへ委譲
-                        if (info.guildMasterUserID == _userID)
-                        {
-                            info.guildMasterUserID = info.guildMemberUserIDList[0];
-                            info.guildMasterName = "";
-                        }
-                        GuildSync.BroadcastUpsert(GuildStore.UpsertFromInfo(info));
-                    }
+                    // マスターが抜ける: 他のメンバーへ譲るか、誰もいなければ解散する。
+                    // 同期が済んでおらず他のメンバーが見当たらない場合は、ここでは決めずに記録を残し、
+                    // 次に同期が終わったときに後始末する (GuildLocal.SettleLeftGuilds)
+                    GuildLocal.HandOverOrDissolve(rec, _userID, ReplicaSync.EverSynced);
                 }
 
                 gm.ShowSystemMessage("ギルドを脱退しました");
-                foreach (var ui in gm.userInformationList)
-                    if (ui.userID == _userID) ui.guildName = "";
-
-                gm.myGuildName = "";
-                gm.isGuildMaster = false;
+                GuildLocal.SetMyGuild(gm, "", false);
 
                 SingletonMonoBehaviour<MenuScreenManager>.Instance.CloseGuildCard();
                 if ((bool)SingletonMonoBehaviour<GuildScreenManager>.Instance)
@@ -504,12 +519,6 @@ namespace PrivateServerMod
                 var list = new List<string> { _userID };
                 gm.delegateOnGotUserInformation = SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowMyCardFront;
                 gm.GetUserInformation(list);
-
-                if (gm.myPlayerObject != null)
-                {
-                    var fc = gm.myPlayerObject.GetComponent<FieldCharacterController>();
-                    if (fc != null) fc.myGuildName = "";
-                }
 
                 GuildLocal.UnsubscribeGuildChatChannel(_guildName);
                 GuildLocal.RemoveGuildInfoInGM(_guildName); // 自分の表示リストからは外す
@@ -528,7 +537,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // BanishGuildMember: マスターがメンバーを追放して共有
+    // BanishGuildMember: マスターが追放リストに載せる
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "BanishGuildMember")]
     public static class NCMBManager_BanishGuildMember_Online_Patch
@@ -540,24 +549,22 @@ namespace PrivateServerMod
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
-                var rec = GuildStore.Get(_guildName);
-                if (rec != null)
+                // 追放時刻を記録する。相手のカードの版がこれ以下の間はメンバーとみなさない
+                long banVer = Math.Max(Clock.NowMs(), KnownPlayersStore.CardVersion(_userID));
+                if (GuildStore.Edit(_guildName, gm.userID, d => d.bans[_userID] = banVer) == null)
                 {
-                    var info = GuildStore.ToInfo(rec);
-                    info.guildMemberUserIDList.Remove(_userID);
-                    info.guildMemberCount = Math.Max(1, info.guildMemberUserIDList.Count);
-                    GuildLocal.UpsertGuildInfoInGM(info);
-                    GuildSync.BroadcastUpsert(GuildStore.UpsertFromInfo(info));
+                    gm.ShowSystemMessage("ギルドマスターではないため追放できません");
+                    GuildLocal.SetIsBusyFalse(__instance);
+                    return false;
                 }
+                GuildLocal.UpsertGuildInfoInGM(GuildStore.GetInfo(_guildName));
 
                 gm.ShowSystemMessage("ギルドから追放しました");
                 foreach (var ui in gm.userInformationList)
                     if (ui.userID == _userID) ui.guildName = "";
 
-                // 追放された本人へバニラ互換の "BanishGuild" プライベートメッセージを送る。
-                // 受信側は PhotonChatManager の既存ハンドラが myGuildName クリアと
-                // ギルドチャンネルの Unsubscribe を行う (EV_GUILD_UPSERT だけだと
-                // ApplyRecordToGM の自己修復が本人をメンバーに戻してしまい追放が伝わらない)。
+                // 追放された本人がオンラインならバニラ互換の "BanishGuild" も送る
+                // (受信側の PhotonChatManager が所属を外す。オフラインなら次の同期で追放リストを見て外れる)
                 try
                 {
                     var chatManager = SingletonMonoBehaviour<PhotonChatManager>.Instance;
@@ -605,6 +612,7 @@ namespace PrivateServerMod
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
                 var names = GuildStore.Search(_policy, _apploval, _memberCountMin, _memberCountMax);
+                GuildLocal.NoteIfSyncing(gm);
 
                 if (names.Count == 0)
                 {
@@ -631,7 +639,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // SaveGuildCardEditResult: ギルドカード編集を共有
+    // SaveGuildCardEditResult: ギルドカード編集 (マスターのみ)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "SaveGuildCardEditResult")]
     public static class NCMBManager_SaveGuildCardEditResult_Online_Patch
@@ -644,18 +652,16 @@ namespace PrivateServerMod
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
-                var rec = GuildStore.Get(_guildName);
-                if (rec != null)
+                if (GuildStore.Edit(_guildName, gm.userID, d => { d.policy = _policy ?? ""; d.approval = _approval ?? "0"; d.comment = _comment ?? ""; }) != null)
                 {
-                    var info = GuildStore.ToInfo(rec);
-                    info.guildPolicy = _policy;
-                    info.guildApproval = _approval;
-                    info.guildComment = _comment;
-                    GuildLocal.UpsertGuildInfoInGM(info);
-                    GuildSync.BroadcastUpsert(GuildStore.UpsertFromInfo(info));
+                    GuildLocal.UpsertGuildInfoInGM(GuildStore.GetInfo(_guildName));
+                    gm.ShowSystemMessage("ギルド情報を更新しました");
+                }
+                else
+                {
+                    gm.ShowSystemMessage("ギルドマスターではないため更新できません");
                 }
 
-                gm.ShowSystemMessage("ギルド情報を更新しました");
                 SingletonMonoBehaviour<MenuScreenManager>.Instance.CloseGuildCardEditor();
                 var list = new List<string> { _guildName };
                 gm.delegateOnGotGuildInformation = SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowGuildCardFront;
@@ -674,7 +680,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // UpdateGuildInformation: ギルド情報更新を共有 (policy/approval は int)
+    // UpdateGuildInformation: ギルド情報更新 (policy/approval は int。マスターのみ)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "UpdateGuildInformation")]
     public static class NCMBManager_UpdateGuildInformation_Online_Patch
@@ -687,18 +693,16 @@ namespace PrivateServerMod
             try
             {
                 var gm = SingletonMonoBehaviour<GameManager>.Instance;
-                var rec = GuildStore.Get(_guildName);
-                if (rec != null)
+                if (GuildStore.Edit(_guildName, gm.userID, d => { d.policy = _policy.ToString(); d.approval = _approval.ToString(); d.comment = _comment ?? ""; }) != null)
                 {
-                    var info = GuildStore.ToInfo(rec);
-                    info.guildPolicy = _policy.ToString();
-                    info.guildApproval = _approval.ToString();
-                    info.guildComment = _comment;
-                    GuildLocal.UpsertGuildInfoInGM(info);
-                    GuildSync.BroadcastUpsert(GuildStore.UpsertFromInfo(info));
+                    GuildLocal.UpsertGuildInfoInGM(GuildStore.GetInfo(_guildName));
+                    gm.ShowSystemMessage("ギルド[" + _guildName + "]\n情報を更新しました");
+                }
+                else
+                {
+                    gm.ShowSystemMessage("ギルドマスターではないため更新できません");
                 }
 
-                gm.ShowSystemMessage("ギルド[" + _guildName + "]\n情報を更新しました");
                 SingletonMonoBehaviour<MenuScreenManager>.Instance.myCardGuildName = _guildName;
                 var list = new List<string> { _guildName };
                 gm.delegateOnGotGuildInformation = SingletonMonoBehaviour<MenuScreenManager>.Instance.ShowGuildCardFront;
@@ -718,7 +722,7 @@ namespace PrivateServerMod
 
     // ==========================================
     // UpdateGuildMemberCount / UpdateGuildMemberCount2: no-op
-    // (メンバー数は Join/Leave/Banish で常にストアに反映済み。offline も no-op)
+    // (メンバー数はカードから導出するので保存しない。offline も no-op)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "UpdateGuildMemberCount", new Type[] { typeof(string) })]
     public static class NCMBManager_UpdateGuildMemberCount_Online_Patch
@@ -767,7 +771,7 @@ namespace PrivateServerMod
 
 
     // ==========================================
-    // EraceGuild: ギルド削除を共有 (tombstone)
+    // EraceGuild: 解散 (マスターのみ。削除印)
     // ==========================================
     [HarmonyPatch(typeof(NCMBManager), "EraceGuild")]
     public static class NCMBManager_EraceGuild_Online_Patch
@@ -778,7 +782,8 @@ namespace PrivateServerMod
             if (!OnlineMode.IsActive) return true;
             try
             {
-                GuildSync.BroadcastUpsert(GuildStore.Tombstone(_guildName));
+                var gm = SingletonMonoBehaviour<GameManager>.Instance;
+                GuildStore.Dissolve(_guildName, gm != null ? gm.userID : null);
                 GuildLocal.RemoveGuildInfoInGM(_guildName);
             }
             catch (Exception ex)
