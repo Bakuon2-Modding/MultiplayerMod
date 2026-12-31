@@ -88,7 +88,8 @@
     </Reference>
   </ItemGroup>
 
-  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
+  <!-- release.ps1 は SkipPluginsCopy=true でビルドする (ゲーム起動中でも失敗しないように) -->
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent" Condition="'$(SkipPluginsCopy)' != 'true'">
     <Exec Command="xcopy /y &quot;$(TargetPath)&quot; &quot;$(GamePath)\BepInEx\plugins\&quot;" />
   </Target>
 
