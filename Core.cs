@@ -152,7 +152,7 @@ namespace PrivateServerMod
     {
         public const string PLUGIN_GUID = "com.bakuon.privateserver";
         public const string PLUGIN_NAME = "PrivateServerMod";
-        public const string PLUGIN_VERSION = "0.3.0";
+        public const string PLUGIN_VERSION = "0.3.1";
     }
 
     internal static class LogHelper
